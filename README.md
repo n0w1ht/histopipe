@@ -223,7 +223,7 @@ Ordinary image viewers can struggle with whole-slide images, which are often ten
 | `p` | Grades it with the PANDA ensemble (see [PANDA 1st-place ensemble](#panda-1st-place-ensemble)). |
 | `P` | Opens the ensemble's results, `pnd_slides.csv`. |
 | `r` | Runs the pipeline on this slide alone: tiles it, extracts its features, gives it the nearest saved shared clusters, clusters it on its own, and makes the views of both. Other slides are not touched, unless there is no saved cluster model yet. `C-u r` redoes its tiles and features. |
-| `R` | Runs the pipeline on every slide. |
+| `R` | Runs the pipeline on this slide alone, like `r`, then grades it with the PANDA ensemble, like `p`. The slide is regraded if it was graded before; other slides keep their grades. `C-u R` redoes its tiles and features. To run every slide, use `C-c h r`. |
 | `k` | Stops the pipeline. |
 | `l` | Shows the `*histopipe*` log. |
 | `g` | Refreshes the list. |

@@ -481,8 +481,13 @@ slide under the cursor alone (‘histopipe-run-slide’):
    Other slides are not touched, unless there is no saved cluster model
 yet; then the shared clusters are fitted first, to every slide with
 features (*note Shared clusters::).  ‘C-u r’ redoes the slide's tiles
-and features.  ‘R’ in the slide list runs the pipeline on every slide,
-like ‘C-c h r’.
+and features.
+
+   ‘R’ does the same and then grades the slide with the PANDA ensemble
+(‘histopipe-run-slide-and-grade’; *note Grading slides::).  The slide is
+regraded if it was graded before; the grades of other slides are kept.
+‘C-u R’ redoes its tiles and features.  To run the pipeline on every
+slide, use ‘C-c h r’.
 
 
 File: histopipe.info,  Node: Single steps,  Next: What is skipped,  Prev: One slide,  Up: Running the pipeline
@@ -679,7 +684,8 @@ summary and keep the column names fixed in the header line instead.
      Run the pipeline on this slide alone (*note One slide::).  ‘C-u r’
      redoes its tiles and features.
 ‘R’
-     Run the pipeline on every slide.
+     Run the pipeline on this slide alone, then grade it with the PANDA
+     ensemble.  ‘C-u R’ redoes its tiles and features.
 ‘k’
      Stop the pipeline.
 ‘l’
@@ -1107,13 +1113,14 @@ Index
 * histopipe-pnd-threads:                 Grading slides.       (line 32)
 * histopipe-run:                         All slides.           (line  6)
 * histopipe-run-slide:                   One slide.            (line  6)
+* histopipe-run-slide-and-grade:         One slide.            (line 20)
 * histopipe-show-log:                    The log.              (line 16)
 * histopipe-slide-cluster:               Single steps.         (line 18)
 * histopipe-slide-cluster <1>:           Own clusters.         (line  6)
 * histopipe-slide-clusters:              Own clusters.         (line  6)
 * histopipe-slide-pattern:               Customization.        (line 14)
 * histopipe-slide-to-csv:                Parquet to CSV.       (line  6)
-* histopipe-slide-viewer:                The slide list.       (line 66)
+* histopipe-slide-viewer:                The slide list.       (line 67)
 * histopipe-slides-directory:            Customization.        (line 12)
 * histopipe-status:                      The slide list.       (line  6)
 * histopipe-status-show-keys:            The slide list.       (line 23)
@@ -1158,7 +1165,7 @@ Index
 * prefix key:                            Emacs setup.          (line 29)
 * queue:                                 Inside Emacs.         (line  6)
 * quick start:                           Quick start.          (line  6)
-* QuPath:                                The slide list.       (line 66)
+* QuPath:                                The slide list.       (line 67)
 * requirements:                          Requirements.         (line  6)
 * rerunning:                             What is skipped.      (line  6)
 * research tool:                         Overview.             (line 36)
@@ -1195,24 +1202,24 @@ Node: Downloading slides15507
 Node: Running the pipeline17759
 Node: All slides18239
 Node: One slide18715
-Node: Single steps19528
-Node: What is skipped20239
-Node: The log20824
-Node: Clusters21309
-Node: Shared clusters21689
-Node: Own clusters23367
-Node: Numbers of clusters24119
-Node: The slide list24705
-Node: Cluster views27059
-Node: Naming clusters28530
-Node: Parquet to CSV29546
-Node: Grading slides30409
-Node: Key reference32438
-Node: Customization33665
-Node: Running without a GPU36705
-Node: Troubleshooting37323
-Node: Running the tests39155
-Node: Index40122
+Node: Single steps19770
+Node: What is skipped20481
+Node: The log21066
+Node: Clusters21551
+Node: Shared clusters21931
+Node: Own clusters23609
+Node: Numbers of clusters24361
+Node: The slide list24947
+Node: Cluster views27394
+Node: Naming clusters28865
+Node: Parquet to CSV29881
+Node: Grading slides30744
+Node: Key reference32773
+Node: Customization34000
+Node: Running without a GPU37040
+Node: Troubleshooting37658
+Node: Running the tests39490
+Node: Index40457
 
 End Tag Table
 

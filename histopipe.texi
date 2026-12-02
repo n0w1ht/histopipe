@@ -546,8 +546,14 @@ and makes the views of both.
 Other slides are not touched, unless there is no saved cluster model
 yet; then the shared clusters are fitted first, to every slide with
 features (@pxref{Shared clusters}).  @kbd{C-u r} redoes the slide's
-tiles and features.  @kbd{R} in the slide list runs the pipeline on
-every slide, like @kbd{C-c h r}.
+tiles and features.
+
+@findex histopipe-run-slide-and-grade
+@kbd{R} does the same and then grades the slide with the PANDA ensemble
+(@code{histopipe-run-slide-and-grade}; @pxref{Grading slides}).  The
+slide is regraded if it was graded before; the grades of other slides
+are kept.  @kbd{C-u R} redoes its tiles and features.  To run the
+pipeline on every slide, use @kbd{C-c h r}.
 
 @node Single steps
 @section Single steps
@@ -766,7 +772,8 @@ Open the ensemble's results, @file{pnd_slides.csv}.
 Run the pipeline on this slide alone (@pxref{One slide}).  @kbd{C-u r}
 redoes its tiles and features.
 @item R
-Run the pipeline on every slide.
+Run the pipeline on this slide alone, then grade it with the PANDA
+ensemble.  @kbd{C-u R} redoes its tiles and features.
 @item k
 Stop the pipeline.
 @item l

@@ -782,12 +782,32 @@ cluster model yet; see `histopipe--cluster-command'.  With prefix
 arg OVERWRITE, redo its tiles and features."
   (interactive (list (histopipe--read-slide-file) current-prefix-arg))
   (histopipe-run-steps
-   (list (list "tile" (lambda () (histopipe--slide-tile-command slide)))
-         (list "extract" (lambda () (histopipe--slide-extract-command slide)))
-         (list "cluster" (lambda () (histopipe--cluster-command nil (list slide))))
-         (list "own clusters" (lambda () (histopipe--slide-cluster-command slide))))
+   (histopipe--run-slide-steps slide)
    overwrite
    (lambda ()
+     (histopipe--log "Finished %s." slide)
+     (histopipe--refresh-status))))
+
+(defun histopipe--run-slide-steps (slide)
+  "Queue items that run the pipeline on SLIDE alone."
+  (list (list "tile" (lambda () (histopipe--slide-tile-command slide)))
+        (list "extract" (lambda () (histopipe--slide-extract-command slide)))
+        (list "cluster" (lambda () (histopipe--cluster-command nil (list slide))))
+        (list "own clusters" (lambda () (histopipe--slide-cluster-command slide)))))
+
+;;;###autoload
+(defun histopipe-run-slide-and-grade (slide &optional overwrite)
+  "Run the pipeline on SLIDE alone, then grade it with the PANDA ensemble.
+That is `histopipe-run-slide' followed by
+`histopipe-pnd-predict-slide': the slide is regraded if it was graded
+before, and the grades of other slides are kept.  With prefix arg
+OVERWRITE, redo its tiles and features."
+  (interactive (list (histopipe--read-slide-file) current-prefix-arg))
+  (histopipe-run-steps
+   (append (histopipe--run-slide-steps slide) (histopipe--pnd-slide-steps slide))
+   overwrite
+   (lambda ()
+     (histopipe--pnd-summary)
      (histopipe--log "Finished %s." slide)
      (histopipe--refresh-status))))
 
@@ -1079,7 +1099,7 @@ missing.  MASKS is as in `histopipe-download-slides'."
     (define-key map (kbd "p") #'histopipe-pnd-predict-slide)
     (define-key map (kbd "P") #'histopipe-pnd-results)
     (define-key map (kbd "r") #'histopipe-run-slide)
-    (define-key map (kbd "R") #'histopipe-run)
+    (define-key map (kbd "R") #'histopipe-run-slide-and-grade)
     (define-key map (kbd "k") #'histopipe-stop)
     (define-key map (kbd "l") #'histopipe-show-log)
     map)
@@ -1099,7 +1119,7 @@ program such as \"QuPath\", given the slide file as its argument."
 (defconst histopipe--status-keys
   '((("RET" . "open slide") ("d" . "folder") ("t" . "thumbnail") ("v" . "cluster views") ("o" . "own clusters") ("n" . "name clusters")
      ("x" . "CSV") ("p" . "PND grade") ("P" . "PND results"))
-    (("r" . "run on slide") ("R" . "run all") ("k" . "stop") ("l" . "log") ("g" . "refresh")
+    (("r" . "run on slide") ("R" . "run and grade slide") ("k" . "stop") ("l" . "log") ("g" . "refresh")
      ("S" . "sort by column") ("?" . "all keys")))
   "Lines of keys shown above the slide list.")
 
@@ -1699,12 +1719,24 @@ they are; turn it off for slides from elsewhere to use every model."
         (y-or-n-p "Only models that never trained on each slide (for PANDA train slides)? "))
   (y-or-n-p "Redo slides that are already graded? "))
 
-(defun histopipe--pnd-run (slides description redo)
+(defun histopipe--pnd-steps (slides description redo)
+  "Queue items that grade SLIDES (files, or the slides folder)."
   (let ((command (histopipe--pnd-command slides redo)))
-    (histopipe-run-steps
-     (list (histopipe--pnd-clone-step)
-           (list "pnd" (lambda () (cons description command))))
-     nil #'histopipe--pnd-summary)))
+    (list (histopipe--pnd-clone-step)
+          (list "pnd" (lambda () (cons description command))))))
+
+(defun histopipe--pnd-slide-steps (slide)
+  "Queue items that grade SLIDE, again if it was graded before."
+  (let ((file (or (histopipe--slide-file slide)
+                  (user-error "No slide file for %s in %s" slide (histopipe--slides)))))
+    (histopipe--pnd-steps (list file)
+                          (format "PANDA ensemble (%s%s) on %s" histopipe-pnd-speed
+                                  (if histopipe-pnd-holdout ", held-out models" "") slide)
+                          t)))
+
+(defun histopipe--pnd-run (slides description redo)
+  (histopipe-run-steps (histopipe--pnd-steps slides description redo)
+                       nil #'histopipe--pnd-summary))
 
 ;;;###autoload
 (defun histopipe-pnd-predict-all (&optional ask)
@@ -1734,12 +1766,7 @@ ASK, the options are asked for first, as in `histopipe-pnd-predict-all'."
              (completing-read "Slide: " (mapcar #'file-name-base (histopipe--slide-files)) nil t))
          current-prefix-arg))
   (when ask (histopipe--pnd-read-options))
-  (let ((file (or (histopipe--slide-file slide)
-                  (user-error "No slide file for %s in %s" slide (histopipe--slides)))))
-    (histopipe--pnd-run (list file)
-                        (format "PANDA ensemble (%s%s) on %s" histopipe-pnd-speed
-                                (if histopipe-pnd-holdout ", held-out models" "") slide)
-                        t)))
+  (histopipe-run-steps (histopipe--pnd-slide-steps slide) nil #'histopipe--pnd-summary))
 
 ;;;###autoload
 (defun histopipe-pnd-results ()

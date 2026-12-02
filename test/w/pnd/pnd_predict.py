@@ -10,7 +10,16 @@ assert os.path.isdir(os.path.join(a.pnd_dir, "final_models"))
 files = []
 for s in a.slides:
     files += sorted(glob.glob(os.path.join(s, a.pattern))) if os.path.isdir(s) else [s]
+# Like the real script, keep the rows of slides not graded this time.
+rows = {}
+if os.path.exists(a.out):
+    with open(a.out) as f:
+        for line in f.read().splitlines()[1:]:
+            rows[line.split(",")[0]] = line + "\n"
+for i, p in enumerate(files):
+    s = os.path.basename(p).split('.')[0]
+    if s not in rows or a.redo:
+        rows[s] = f"{s},{i + 2},{i + 2}.1,,,b0f0,2,3+3,radboud,1\n"
 with open(a.out, "w") as f:
     f.write("image_id,pnd_isup,pnd_score,part_b1,part_b0,models,isup_grade,gleason_score,data_provider,seconds\n")
-    for i, p in enumerate(files):
-        f.write(f"{os.path.basename(p).split('.')[0]},{i + 2},{i + 2}.1,,,b0f0,2,3+3,radboud,1\n")
+    f.writelines(rows[k] for k in sorted(rows))
