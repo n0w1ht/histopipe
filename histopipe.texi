@@ -1,0 +1,1232 @@
+\input texinfo    @c -*- texinfo -*-
+@c %**start of header
+@setfilename histopipe.info
+@settitle histopipe Manual
+@documentencoding UTF-8
+@documentlanguage en
+@syncodeindex fn cp
+@syncodeindex vr cp
+@syncodeindex ky cp
+@c %**end of header
+
+@copying
+This manual is for histopipe, version 0.1.0, an Emacs package that
+runs the HistoEncoder slide-to-clusters pipeline.
+
+Copyright @copyright{} 2026 Hormoz Zamanpour Siahkal
+
+@quotation
+Permission is granted to copy, distribute and/or modify this document
+under the terms of the GNU General Public License, version 3 or any
+later version published by the Free Software Foundation.
+@end quotation
+@end copying
+
+@dircategory Emacs misc features
+@direntry
+* histopipe: (histopipe).       Whole-slide images to tissue clusters.
+@end direntry
+
+@titlepage
+@title histopipe
+@subtitle Whole-slide images to tissue clusters, from Emacs
+@author Hormoz Zamanpour Siahkal
+@page
+@vskip 0pt plus 1filll
+@insertcopying
+@end titlepage
+
+@contents
+
+@ifnottex
+@node Top
+@top histopipe
+
+histopipe runs the HistoEncoder workflow from Emacs.  It takes
+whole-slide images of tissue, cuts them into small tiles, describes
+every tile with numbers, and sorts tiles that look alike into groups
+called clusters.  Then it shows you what each cluster contains, so you
+can give it a name such as ``stroma'' or ``tumour glands''.
+
+@insertcopying
+@end ifnottex
+
+@menu
+* Overview::                    What histopipe does.
+* How it works::                The pipeline, explained simply.
+* Installation::                Python, the venv and Emacs.
+* Quick start::                 From nothing to named clusters.
+* Folders and files::           Where everything is kept.
+* Downloading slides::          Slides and masks from Kaggle.
+* Running the pipeline::        All slides, one slide, or one step.
+* Clusters::                    Shared clusters and each slide's own.
+* The slide list::              Every slide and how far it got.
+* Cluster views::               Grids, overlay and summary.
+* Naming clusters::             Giving clusters names.
+* Parquet to CSV::              Reading the output in a spreadsheet.
+* Grading slides::              The PANDA ensemble and the Gleason classifier.
+* Key reference::               All keys on one page.
+* Customization::               Every option.
+* Running without a GPU::       Keeping extraction fast enough.
+* Troubleshooting::             Common problems.
+* Running the tests::           For changing histopipe itself.
+* Index::                       Concepts, commands, keys and options.
+@end menu
+
+@node Overview
+@chapter Overview
+
+@cindex overview
+histopipe turns whole-slide images into groups of tiles that look
+alike, and shows you what each group contains.  It was written for the
+prostate biopsies of the PANDA Kaggle competition, but works with any
+slides HistoPrep can read.
+
+The steps are:
+
+@enumerate
+@item
+@strong{Download} prostate slides and their label masks from the
+PANDA competition on Kaggle.  This is optional; you can use your own
+slides.
+
+@item
+@strong{Tile}: HistoPrep cuts each slide into small square images of
+tissue, called tiles.
+
+@item
+@strong{Extract}: HistoEncoder turns every tile into a list of
+numbers, its feature vector.
+
+@item
+@strong{Cluster}: k-means sorts the tiles of all slides into shared
+clusters of similar tissue.  Each slide can also be clustered on its
+own.
+
+@item
+@strong{View and name}: for each slide, histopipe draws example tiles
+from every cluster and colours the slide's thumbnail by cluster.  You
+give each cluster a name.
+@end enumerate
+
+Every step runs in the background, and its output appears in the
+@file{*histopipe*} buffer, so Emacs stays usable.  Each step only does
+the work that is still missing, so you can add slides, or stop halfway,
+and simply run it again.
+
+@cindex research tool
+HistoEncoder is a research tool.  Clusters group tiles that
+@emph{look} alike; they are not diagnoses or Gleason grades.  The
+grading models in @ref{Grading slides} are research models too.
+
+@node How it works
+@chapter How it works
+
+This chapter explains, without assuming any background, what happens
+to a slide on its way through histopipe, and how histopipe itself
+works inside Emacs.
+
+@menu
+* From slide to clusters::      What each step does to a slide.
+* Clusters in plain words::     What a cluster is, and how a tile gets one.
+* Inside Emacs::                Queues, background processes and files.
+@end menu
+
+@node From slide to clusters
+@section From slide to clusters
+
+@cindex whole-slide image
+@cindex tile
+@strong{A whole-slide image} is a scan of a glass slide under a
+microscope.  It is huge: often tens of thousands of pixels across,
+and hundreds of megabytes.  It is stored as a pyramid, with the full
+resolution at level 0 and smaller copies at levels 1, 2 and so on.
+Most of the image is empty glass.
+
+@strong{Tiling} makes the slide manageable.  HistoPrep finds the
+tissue, ignores the empty glass, and cuts the tissue into squares of
+512 by 512 pixels.  Each square, a @dfn{tile}, is saved as a small
+JPEG in the slide's own folder.  A table, @file{metadata.parquet},
+records where each tile came from on the slide.  A typical biopsy
+gives a few hundred to a few thousand tiles.
+
+@cindex feature vector
+@cindex HistoEncoder
+@strong{Extracting features} describes every tile with numbers.
+HistoEncoder is a neural network that was trained on many images of
+prostate tissue.  It looks at one tile and writes down 384 numbers
+that summarise what it sees: the shapes, the textures, the colours,
+the arrangement of cells.  This list of numbers is the tile's
+@dfn{feature vector}.  The important property is that tiles which
+look alike get similar numbers, and tiles that look different get
+different numbers.  The vectors of all tiles of a slide go into
+@file{features.parquet}, one row per tile.  This is the slow step,
+especially without a graphics card.
+
+@strong{Clustering} sorts the tiles into groups by their numbers,
+explained in the next section.  The result is @file{clusters.parquet}:
+for every tile, the number of the cluster it belongs to.
+
+@strong{Views} turn the numbers back into pictures: for each cluster,
+a grid of example tiles; for the slide, its thumbnail with every tile
+coloured by cluster; and a table of how much of the slide each cluster
+covers.  Looking at the grids is how you find out what a cluster
+@emph{is}, and then you can name it.
+
+@cindex parquet
+A @dfn{parquet} file is a table, like a spreadsheet, stored in a
+compact form that Python reads quickly.  You can't open it in a text
+editor, but histopipe can turn it into CSV (@pxref{Parquet to CSV}).
+
+@node Clusters in plain words
+@section Clusters in plain words
+
+@cindex cluster
+@cindex k-means
+Imagine sorting a big pile of photos into 8 piles, so that each pile
+holds photos that look alike.  That is what @dfn{k-means} does with
+the tiles, using their feature vectors instead of eyes; @var{k} is the
+number of piles.  Each pile has a @dfn{centre}: the average of the
+feature vectors in it, a kind of ``typical tile'' for that pile.  A
+tile belongs to the pile whose centre it is closest to.
+
+The piles are numbered 0, 1, 2 and so on.  The numbers themselves mean
+nothing: cluster 3 is not ``more'' than cluster 2.  What a cluster
+contains you find out by looking at its tiles, and then you can name
+it: ``stroma'', ``benign glands'', ``tumour glands'', ``fold
+artifact''.
+
+histopipe sorts tiles in two separate ways (@pxref{Clusters}):
+
+@table @asis
+@item Shared clusters
+All slides are sorted into the same piles.  Cluster 3 is then the same
+kind of tissue on every slide, so one name applies everywhere and you
+can compare slides: this slide is 40% cluster 3, that one 5%.  The
+centres are worked out once and saved.  A new slide's tiles each go to
+the nearest saved centre, so adding a slide never reshuffles the
+others.
+
+@item Own clusters
+One slide is sorted on its own.  The piles follow that slide's tissue
+more finely, which is good for looking at the slide, but own cluster 2
+of one slide has nothing to do with own cluster 2 of another.
+@end table
+
+The pipeline does each sort for several values of @var{k}: by default
+8, 16, 32 and 64 piles, from coarse to fine.  Each is kept as a column
+of @file{clusters.parquet}, named @samp{n_clusters=8},
+@samp{n_clusters=16} and so on.
+
+@node Inside Emacs
+@section Inside Emacs
+
+@cindex queue
+@cindex background process
+histopipe does no image work itself.  It runs the programs in your
+Python virtual environment, HistoPrep, HistoEncoder and a few short
+Python scripts kept inside @file{histopipe.el}, and shows their output.
+How it does that is simple:
+
+@itemize
+@item
+@strong{A run is a queue of steps.}  @kbd{C-c h r} queues tile, extract
+and cluster; @kbd{r} in the slide list queues the same steps for one
+slide; other commands queue a single step.
+
+@item
+@strong{A step decides what to do when it starts}, by looking at the
+files in the tiles folder.  A slide that already has
+@file{features.parquet} isn't extracted again; a step with nothing left
+to do logs that it is skipping and the next step starts.
+
+@item
+@strong{Each step runs as a background process}, with its output in
+the @file{*histopipe*} buffer.  Progress bars redraw in place.  Emacs
+stays usable while it runs.
+
+@item
+@strong{When a step ends}, the next one starts if it succeeded.  If it
+failed, the queue stops and the log says why; for a few common
+failures it also says what to do.  Making cluster views is the
+exception: one slide's views failing doesn't stop the others.
+
+@item
+@strong{The files are the state.}  histopipe keeps nothing in Emacs
+between runs: the slide list is read from the folders each time.  So
+you can stop a run with @kbd{C-c h k}, restart Emacs, and run again; it
+carries on where it stopped.  To redo one step for one slide, delete
+its output file, or use a prefix argument (@pxref{Running the
+pipeline}).
+@end itemize
+
+Only one run happens at a time.  Starting another while one is going
+gives an error; stop the first one, or wait.
+
+@node Installation
+@chapter Installation
+
+@menu
+* Requirements::                Emacs, Python and the venv.
+* Emacs setup::                 Loading histopipe and this manual.
+@end menu
+
+@node Requirements
+@section Requirements
+
+@cindex requirements
+@cindex venv
+@itemize
+@item
+Emacs 27.1 or newer.
+
+@item
+Python 3.11 in a virtual environment (venv).  Python 3.12 and newer
+cannot install HistoEncoder, because it needs torchvision 0.15.
+
+@item
+In that venv: PyTorch 2.0.1 and torchvision 0.15.2, installed first;
+then @code{histoencoder}, which brings HistoPrep, polars, scikit-learn
+and Pillow with it; and @code{kaggle}, only if you download slides
+with histopipe.
+@end itemize
+
+On GNU/Linux or macOS:
+
+@example
+python3.11 -m venv histo-env
+source histo-env/bin/activate
+pip install torch==2.0.1 torchvision==0.15.2
+pip install histoencoder kaggle
+python -c "import histoencoder.functional as F; print('ok')"
+@end example
+
+On Windows, in Command Prompt:
+
+@example
+py -3.11 -m venv histo-env
+histo-env\Scripts\activate
+pip install torch==2.0.1 torchvision==0.15.2
+pip install histoencoder kaggle
+@end example
+
+With an NVIDIA graphics card, install PyTorch with
+@samp{--index-url https://download.pytorch.org/whl/cu118} instead.
+
+You don't need to activate the venv to use histopipe.  It runs the
+programs in the venv directly.
+
+@node Emacs setup
+@section Emacs setup
+
+@cindex installation
+@vindex histopipe-command-map
+Put the @file{histopipe} folder somewhere on your @code{load-path}, and
+add this to your init file, with your own folders:
+
+@lisp
+(use-package histopipe
+  :load-path "~/.emacs.d/lisp/histopipe/"
+  :commands (histopipe-run histopipe-status
+             histopipe-download-slides histopipe-download-sample)
+  :bind-keymap ("C-c h" . histopipe-command-map)
+  :init
+  ;; Make this manual reachable with C-h R histopipe.
+  (with-eval-after-load 'info
+    (add-to-list 'Info-additional-directory-list
+                 (expand-file-name "~/.emacs.d/lisp/histopipe/")))
+  :custom
+  (histopipe-venv             "~/prostate/histo-env")
+  (histopipe-slides-directory "~/prostate/slides")
+  (histopipe-tiles-directory  "~/prostate/tiles")
+  (histopipe-masks-directory  "~/prostate/masks")
+  (histopipe-train-csv        "~/prostate/train.csv")
+  (histopipe-use-cpu t))     ; leave out with an NVIDIA GPU
+@end lisp
+
+Forward slashes work in paths on Windows too.
+
+@cindex prefix key
+This manual writes the keys with the prefix @kbd{C-c h}.  The prefix is
+whatever you bind @code{histopipe-command-map} to; if you chose
+@kbd{C-c p}, read @kbd{C-c h r} as @kbd{C-c p r}.
+
+@cindex manual, reading
+@kindex C-h R
+Read this manual with @kbd{C-h R histopipe @key{RET}}, or from the
+Info directory, @kbd{C-h i}.  If you change @file{histopipe.texi},
+rebuild it in the histopipe folder with @samp{make}.
+
+@node Quick start
+@chapter Quick start
+
+@cindex quick start
+@enumerate
+@item
+@kbd{C-c h D}, then 5: download five Radboud slides with their masks
+(@pxref{Downloading slides}; it needs a Kaggle token).  Or put your own
+@file{.tiff} slides in the slides folder.
+
+@item
+@kbd{C-c h r}: tile, extract and cluster them.  Watch the
+@file{*histopipe*} buffer.
+
+@item
+@kbd{C-c h s}: open the slide list.  Move to a slide and press @kbd{v}
+to see its cluster views.
+
+@item
+Press @kbd{n} on the same slide to name the clusters as you flip
+through them.
+@end enumerate
+
+@node Folders and files
+@chapter Folders and files
+
+@cindex folders
+@cindex files
+histopipe works with these folders.  The tiles folder fills up as the
+pipeline runs.
+
+@example
+prostate/
+├── histo-env/                     the Python venv
+├── train.csv                      PANDA slide list (id, provider,
+│                                  ISUP grade, Gleason score)
+├── slides/<id>.tiff               whole-slide images
+├── masks/<id>_mask.tiff           label masks
+└── tiles/
+    ├── cluster_names.csv          your names for the clusters
+    ├── cluster_model.npz          the centres of the shared clusters
+    ├── cluster_model.json         what the centres were made from
+    └── <id>/                      one folder per slide
+        ├── tiles/                 the tile images
+        ├── metadata.parquet       where each tile is on the slide
+        ├── thumbnail.jpeg         a small picture of the slide
+        ├── thumbnail_tiles.jpeg   the same with the tiles drawn on
+        ├── features.parquet       one feature vector per tile
+        ├── clusters.parquet       the shared cluster of each tile
+        ├── cluster_views/         grids, overlay and summary
+        ├── slide_clusters.parquet the slide's own clusters
+        └── slide_cluster_views/   their grids, overlay and summary
+@end example
+
+The grading models add their own files to the tiles folder
+(@pxref{Grading slides}).
+
+@node Downloading slides
+@chapter Downloading slides
+
+@cindex Kaggle
+@cindex PANDA
+@cindex downloading
+PANDA slides are large, often 100 MB or more each, so download a
+handful at a time.
+
+@heading One-time setup
+
+@vindex histopipe-kaggle-token-file
+@enumerate
+@item
+On Kaggle, open @emph{Settings, API, Generate New Token}.  Save the
+token, on its own, in @file{~/.config/kaggle/access_token} and make it
+private:
+
+@example
+mkdir -p ~/.config/kaggle
+printf '%s\n' '<token>' > ~/.config/kaggle/access_token
+chmod 600 ~/.config/kaggle/access_token
+@end example
+
+histopipe passes the file's path to the kaggle program in
+@env{KAGGLE_API_TOKEN}, so Emacs never reads the token and no restart
+is needed.  Use another file by setting
+@code{histopipe-kaggle-token-file}.  A @env{KAGGLE_API_TOKEN} already
+in Emacs's environment takes precedence.
+
+@item
+Accept the competition rules on
+@url{https://www.kaggle.com/c/prostate-cancer-grade-assessment/rules}.
+Without this, Kaggle refuses every download.
+@end enumerate
+
+@heading Commands
+
+@table @kbd
+@kindex C-c h d
+@findex histopipe-download-slides
+@item C-c h d
+Download the slides you name, with their masks
+(@code{histopipe-download-slides}).  Paste ids or file names, such as
+@samp{0005f7aaab2800f6170c399693a96917.tiff}, separated by spaces or
+commas.  An id under the cursor is offered as the default.  With
+@kbd{C-u}, without masks (or with them, if
+@code{histopipe-download-masks} is @code{nil}).
+
+@kindex C-c h D
+@findex histopipe-download-sample
+@item C-c h D
+Download @file{train.csv} if needed, then pick @var{n} slides you
+don't have yet from one data provider, spread evenly over ISUP grades
+0 to 5 (@code{histopipe-download-sample}).
+
+@kindex C-c h u
+@findex histopipe-unpack-downloads
+@item C-c h u
+Unpack slides and masks that were downloaded but are still zipped
+(@code{histopipe-unpack-downloads}).
+@end table
+
+Choose @strong{radboud} for Gleason work: its masks mark stroma, benign
+tissue and Gleason patterns 3, 4 and 5.  @strong{karolinska} masks only
+mark benign versus cancer.
+
+Files you already have are skipped.  A slide without a mask is noted in
+the log, and the other downloads go on.  If Kaggle sends a file zipped,
+histopipe unpacks it.
+
+@node Running the pipeline
+@chapter Running the pipeline
+
+@menu
+* All slides::                  The whole pipeline on every slide.
+* One slide::                   The whole pipeline on one slide.
+* Single steps::                Tile, extract or cluster only.
+* What is skipped::             How reruns avoid repeating work.
+* The log::                     The *histopipe* buffer.
+@end menu
+
+@node All slides
+@section All slides
+
+@table @kbd
+@kindex C-c h r
+@findex histopipe-run
+@item C-c h r
+Tile, extract and cluster every slide, then make the cluster views
+(@code{histopipe-run}).
+
+@item C-u C-c h r
+Ask for the slides and tiles folders first.
+
+@item C-u C-u C-c h r
+Also redo slides that are already tiled or extracted.
+
+@kindex C-c h k
+@findex histopipe-stop
+@item C-c h k
+Stop the running step and the rest of the queue
+(@code{histopipe-stop}).
+@end table
+
+@node One slide
+@section One slide
+
+@cindex one slide
+@findex histopipe-run-slide
+In the slide list (@pxref{The slide list}), @kbd{r} runs the pipeline
+on the slide under the cursor alone (@code{histopipe-run-slide}):
+
+@enumerate
+@item
+it tiles the slide, unless it is tiled already;
+@item
+extracts its features, unless it has them already;
+@item
+gives its tiles the nearest saved shared clusters;
+@item
+clusters it on its own;
+@item
+and makes the views of both.
+@end enumerate
+
+Other slides are not touched, unless there is no saved cluster model
+yet; then the shared clusters are fitted first, to every slide with
+features (@pxref{Shared clusters}).  @kbd{C-u r} redoes the slide's
+tiles and features.  @kbd{R} in the slide list runs the pipeline on
+every slide, like @kbd{C-c h r}.
+
+@node Single steps
+@section Single steps
+
+@table @kbd
+@kindex C-c h t
+@findex histopipe-tile
+@item C-c h t
+Only tiling (@code{histopipe-tile}).  With @kbd{C-u}, redo every slide.
+
+@kindex C-c h e
+@findex histopipe-extract
+@item C-c h e
+Only feature extraction (@code{histopipe-extract}).  With @kbd{C-u},
+redo every slide.
+
+@kindex C-c h c
+@findex histopipe-cluster
+@item C-c h c
+Fit the shared clusters again, to every slide (@code{histopipe-cluster}).
+This renumbers them; @pxref{Shared clusters}.  With @kbd{C-u}, ask for
+the numbers of clusters.
+
+@kindex C-c h o
+@findex histopipe-slide-cluster
+@item C-c h o
+Cluster one slide on its own and open the views
+(@code{histopipe-slide-cluster}).  With @kbd{C-u}, ask for the number
+of clusters.
+@end table
+
+@node What is skipped
+@section What is skipped
+
+@cindex skipping work
+@cindex rerunning
+@itemize
+@item
+@strong{Tile} skips slides whose folder already has
+@file{metadata.parquet}.  A slide whose tiling was interrupted is tiled
+again.
+@item
+@strong{Extract} skips slide folders that already have
+@file{features.parquet}.
+@item
+@strong{Cluster} only gives clusters to slides that don't have them
+yet, and leaves the others as they are.  It fits the clusters to every
+slide only the first time, or when asked (@pxref{Shared clusters}).
+@end itemize
+
+@node The log
+@section The log
+
+@cindex log
+@cindex @file{*histopipe*} buffer
+Each run starts with a fresh @file{*histopipe*} buffer.  Every step
+writes a line starting with @samp{==>} that says what it does, then the
+command it runs, then the program's output, and finally how long it
+took or why it failed.
+
+@table @kbd
+@item k
+Stop the pipeline.
+@item s
+Open the slide list.
+@end table
+
+@findex histopipe-show-log
+@kbd{l} in the slide list shows the log (@code{histopipe-show-log}).
+
+@node Clusters
+@chapter Clusters
+
+@xref{Clusters in plain words}, for what a cluster is.
+
+@menu
+* Shared clusters::             The same clusters on every slide.
+* Own clusters::                Each slide clustered on its own.
+* Numbers of clusters::         Coarse and fine splits.
+@end menu
+
+@node Shared clusters
+@section Shared clusters
+
+@cindex shared clusters
+@cindex cluster model
+@cindex fitting clusters
+@cindex @file{cluster_model.npz}
+The clusters in @file{clusters.parquet} are shared by all slides:
+cluster 3 is the same kind of tissue on every slide.  That is what lets
+cluster names apply everywhere and the shares in @file{summary.csv} be
+compared between slides.
+
+@table @asis
+@item The first time
+k-means is fitted to the tiles of every slide with features.  The
+cluster centres are saved in @file{tiles/cluster_model.npz}, with a
+description in @file{cluster_model.json}.
+
+@item After that
+A new slide's tiles each get the cluster of the nearest saved centre.
+The other slides keep their numbers, so names and views stay valid.
+
+@item @kbd{C-c h c}
+Fits the clusters again, to every slide.  Do this after adding many
+slides that look different from the ones the clusters were fitted to.
+It @strong{renumbers the clusters}, so cluster names, views and
+anything else keyed by cluster number no longer match.  The log warns
+about this.
+
+@item New numbers of clusters
+The clusters are also fitted again when @code{histopipe-clusters} asks
+for a number of clusters the saved model doesn't have.
+
+@item Clusters from older versions
+@cindex adopting clusters
+Older versions of histopipe let HistoEncoder make the clusters and saved
+no centres.  The first run keeps those clusters: it saves the average
+features of each existing cluster as its centre, without rewriting any
+@file{clusters.parquet}.  The nearest centre gives about 97% of the old
+tiles the cluster they already had, so new slides are assigned the same
+way, apart from a few tiles near the boundaries.
+@end table
+
+@node Own clusters
+@section Own clusters
+
+@cindex own clusters
+@cindex per-slide clusters
+@findex histopipe-slide-cluster
+@vindex histopipe-slide-clusters
+@kbd{o} in the slide list, or @kbd{C-c h o}, clusters one slide on its
+own features (@code{histopipe-slide-cluster}).  It makes
+@code{histopipe-slide-clusters} clusters, 8 by default, in
+@file{slide_clusters.parquet}, and shows them in
+@file{slide_cluster_views}.
+
+Own clusters follow the slide's own tissue more finely, but their
+numbers mean nothing on another slide: own cluster 2 has nothing to do
+with shared cluster 2, or with own cluster 2 of another slide.  So they
+are labelled ``own cluster @var{k}'' and are not named.  They never
+change the shared clusters.  @kbd{r} in the slide list makes them too.
+
+@node Numbers of clusters
+@section Numbers of clusters
+
+@vindex histopipe-clusters
+The shared clusters are made for each number in
+@code{histopipe-clusters}, 8, 16, 32 and 64 by default.  Each becomes a
+column of @file{clusters.parquet}: @samp{n_clusters=8},
+@samp{n_clusters=16} and so on.  Fewer clusters give broad kinds of
+tissue; more clusters split those into finer patterns.  The views show
+one of them at a time (@pxref{Cluster views}).
+
+No grading model uses the clusters, so choose the numbers that are
+useful to look at.
+
+@node The slide list
+@chapter The slide list
+
+@cindex slide list
+@cindex status buffer
+@kindex C-c h s
+@findex histopipe-status
+@kbd{C-c h s} lists every slide, downloaded or tiled, with how far the
+pipeline got (@code{histopipe-status}):
+
+@example
+Slide                               Tiles  Features  Clusters  Own  PND  True  Gleason
+000920ad0b612851f8e01bcc880d9b3d     2981  yes       yes       yes  4    4     4+4
+0005f7aaab2800f6170c399693a96917        -  -         -         -    -    -     -
+@end example
+
+@table @asis
+@item Tiles
+The number of tiles, or @samp{-} when the slide is downloaded but not
+tiled yet.
+@item Features, Clusters, Own
+Whether the slide has features, shared clusters and its own clusters.
+@item PND, True
+The ISUP grade predicted by the PANDA ensemble, and the true grade from
+@file{train.csv} (@pxref{Grading slides}).
+@item Gleason
+The Gleason score from the Gleason classifier, read from
+@file{tiles/gleason_slides.csv}.
+@end table
+
+@vindex histopipe-status-show-keys
+A summary of the keys is shown above the list, with the column names
+right below it.  Set @code{histopipe-status-show-keys} to @code{nil} to
+hide the summary and keep the column names fixed in the header line
+instead.
+
+The keys act on the slide under the cursor:
+
+@table @kbd
+@item RET
+Open the slide in an external program: your system's default for
+@file{.tiff} files, or @code{histopipe-slide-viewer}.
+@item d
+Open its folder in Dired.
+@item t
+Show the thumbnail with its tiles drawn on.
+@item v
+Make its cluster views and open them.  @kbd{C-u v} asks which
+clustering to show.
+@item o
+Cluster it on its own and open those views.  @kbd{C-u o} asks for the
+number of clusters.
+@item n
+Name its clusters, one grid at a time.
+@item x
+Write all its parquet files as CSV.
+@item p
+Grade it with the PANDA ensemble.
+@item P
+Open the ensemble's results, @file{pnd_slides.csv}.
+@item r
+Run the pipeline on this slide alone (@pxref{One slide}).  @kbd{C-u r}
+redoes its tiles and features.
+@item R
+Run the pipeline on every slide.
+@item k
+Stop the pipeline.
+@item l
+Show the @file{*histopipe*} log.
+@item g
+Refresh the list.
+@item S
+Sort by the column under the cursor; again to reverse.
+@item ?
+List every key.
+@end table
+
+@cindex QuPath
+@vindex histopipe-slide-viewer
+Ordinary image viewers can struggle with whole-slide images.  For a
+viewer made for them, install QuPath and set
+@code{histopipe-slide-viewer} to its program, for example
+@code{"QuPath"} (it must be on @code{exec-path}), or its full path.
+
+@node Cluster views
+@chapter Cluster views
+
+@cindex cluster views
+@cindex overlay
+@cindex @file{summary.csv}
+@vindex histopipe-views-after-cluster
+After clustering, histopipe writes a @file{cluster_views} folder into
+the folder of each slide it clustered.  Own clusters get the same files
+in @file{slide_cluster_views}, without names.  Turn this off with
+@code{histopipe-views-after-cluster}.
+
+@table @file
+@item cluster_0.jpg @dots{} cluster_7.jpg
+A grid of 16 example tiles from each cluster, with the cluster's name
+and tile count on top.  Flip through these to see what each cluster is.
+@item overlay.jpg
+The slide thumbnail with every tile coloured by its cluster, and a
+legend, so you can see where each pattern sits on the tissue.
+@item summary.csv
+One row per cluster with its name, number of tiles and percentage of
+the slide, largest first.
+@end table
+
+@example
+cluster,name,tiles,percent
+0,stroma,1204,40.4
+3,"tumour glands",611,20.5
+5,,402,13.5
+@end example
+
+@vindex histopipe-view-column
+@findex histopipe-view-slide
+@findex histopipe-view-all
+@kindex C-c h v
+@kindex C-c h V
+The views show @code{histopipe-view-column}, @samp{n_clusters=8} by
+default.  For a finer split, press @kbd{C-u v} and pick
+@samp{n_clusters=16}.  @kbd{C-c h v} makes the views of a slide you
+choose (@code{histopipe-view-slide}), and @kbd{C-c h V} remakes the
+views of every slide (@code{histopipe-view-all}), for example after
+naming clusters.
+
+@vindex histopipe-view-script
+To make the views with your own script instead, set
+@code{histopipe-view-script}.  It is called as @samp{@var{script}
+@var{slide-folder} --slide @var{slide-file} --column @var{column}}.
+
+@node Naming clusters
+@chapter Naming clusters
+
+@cindex naming clusters
+@cindex @file{cluster_names.csv}
+@kindex C-c h n
+@findex histopipe-name-clusters
+Press @kbd{n} on a slide in the slide list, or @kbd{C-c h n}
+(@code{histopipe-name-clusters}).  histopipe shows each cluster's grid
+next to the minibuffer and asks for a name, such as ``benign glands'',
+``stroma'', ``tumour glands'' or ``edge/fold artifact''.
+
+@itemize
+@item
+@key{RET} keeps the name the cluster already has.
+@item
+@kbd{-} removes the name.
+@end itemize
+
+The names are saved in @file{tiles/cluster_names.csv} and apply to
+every slide, since the shared clusters are the same on every slide.
+After naming, the slide's views are redone so the legend and summary
+show the names.  Press @kbd{C-c h V} to update the other slides.
+
+Names belong to one clustering: names for @samp{n_clusters=8} don't
+carry over to @samp{n_clusters=16}.  New slides get the saved clusters,
+so names stay valid.  If you fit the clusters again with @kbd{C-c h c},
+the numbers change, so name the clusters again.
+
+@node Parquet to CSV
+@chapter Parquet to CSV
+
+@cindex CSV
+@kindex C-c h x
+@findex histopipe-parquet-to-csv
+@findex histopipe-slide-to-csv
+@vindex histopipe-csv-decimals
+Parquet files can't be opened in a text editor or a spreadsheet.
+histopipe writes them as CSV next to the original:
+@file{features.parquet} becomes @file{features.csv}.
+
+@itemize
+@item
+@kbd{C-c h x} converts a file you choose; in Dired, the marked parquet
+files (@code{histopipe-parquet-to-csv}).
+@item
+@kbd{x} in the slide list converts all parquet files of that slide
+(@code{histopipe-slide-to-csv}).
+@end itemize
+
+To make the CSV easier to read, the full tile path becomes just the
+tile's file name, in the first column, and decimals are rounded to
+@code{histopipe-csv-decimals} places, 4 by default.  A single converted
+file opens in Emacs when it's ready.  @file{features.csv} is large: one
+row per tile and 384 feature columns.
+
+@node Grading slides
+@chapter Grading slides
+
+Two models in the histopipe folder grade slides.  Neither uses the
+clusters.
+
+@menu
+* PANDA ensemble::              The winning PANDA models, from Emacs.
+* Gleason classifier::          A small classifier on HistoEncoder features.
+@end menu
+
+@node PANDA ensemble
+@section PANDA ensemble
+
+@cindex PANDA ensemble
+@cindex PND
+@cindex ISUP grade
+@file{pnd/pnd_predict.py} runs the model ensemble that won the PANDA
+challenge (team PND) on your slides, on a CPU.  It reads the slide image
+itself and picks its own tiles, so a slide doesn't need to go through
+the pipeline first.  It uses the team's published weights, which are
+licensed CC-BY-NC, for non-commercial use only.  See
+@file{pnd/README.md} for the Python packages it needs.
+
+@table @kbd
+@kindex C-c h p
+@findex histopipe-pnd-predict-all
+@item C-c h p
+Grade every slide (@code{histopipe-pnd-predict-all}).  Slides that are
+already graded are skipped, so a stopped run continues where it left
+off.  With @kbd{C-u}, ask for the speed, whether to use only held-out
+models, and whether to regrade.
+
+@findex histopipe-pnd-predict-slide
+@item p
+In the slide list, grade the slide on that line
+(@code{histopipe-pnd-predict-slide}); it is regraded if it was graded
+before.
+
+@kindex C-c h P
+@findex histopipe-pnd-results
+@item C-c h P
+Open the results, @file{tiles/pnd_slides.csv}
+(@code{histopipe-pnd-results}).
+@end table
+
+The first run clones the team's repository, which holds the weights
+(about 350 MB), into the folder above the tiles folder.  It needs
+@command{git}; without it, download the repository's ZIP and unzip it
+there as @file{Kaggle-PANDA-1st-place-solution}.
+
+@vindex histopipe-pnd-speed
+@vindex histopipe-pnd-holdout
+@vindex histopipe-pnd-directory
+@vindex histopipe-pnd-script
+@vindex histopipe-pnd-threads
+@table @code
+@item histopipe-pnd-speed
+@code{full} (12-view test-time augmentation, minutes per slide),
+@code{no-tta} (under a minute) or @code{fast} (one model of each kind,
+seconds).
+@item histopipe-pnd-holdout
+Use only the models that never trained on each slide.  Keep it on for
+PANDA train slides, or the grades look better than they are.
+@item histopipe-pnd-directory
+The repository with the weights; @code{nil} means
+@file{Kaggle-PANDA-1st-place-solution} next to the tiles folder.
+@item histopipe-pnd-script
+@file{pnd_predict.py}; @code{nil} finds it next to @file{histopipe.el}
+or next to the tiles folder.
+@item histopipe-pnd-threads
+CPU threads for torch.
+@end table
+
+@node Gleason classifier
+@section Gleason classifier
+
+@cindex Gleason classifier
+@file{gleason/gleason.py} trains a small classifier on top of
+HistoEncoder features to predict a Gleason pattern for every tile, and a
+Gleason score and ISUP grade for every slide.  It uses histopipe's
+output folders and the Radboud label masks, and runs on a CPU in
+minutes.  It needs the tile and extract steps, and
+@samp{pip install openslide-python openslide-bin} in the venv.
+
+From your working folder, with the venv active:
+
+@example
+python gleason/gleason.py label     # tile labels from the masks
+python gleason/gleason.py train     # tested on 20% held-out slides
+python gleason/gleason.py predict   # a score and a map per slide
+python gleason/gleason.py evaluate  # predicted vs. true ISUP grade
+@end example
+
+The slide score follows the biopsy rule: the most common cancer pattern
+plus the highest other pattern.  The slide list shows each slide's
+score in its Gleason column.  @samp{python gleason/gleason.py
+@var{command} --help} lists the options.
+
+@node Key reference
+@chapter Key reference
+
+@cindex keys
+With @code{histopipe-command-map} on @kbd{C-c h}:
+
+@multitable {@kbd{C-c h r}} {@code{histopipe-pnd-predict-all}: grade every slide}
+@item @kbd{C-c h r} @tab @code{histopipe-run}: the whole pipeline
+@item @kbd{C-c h t} @tab @code{histopipe-tile}: tile only
+@item @kbd{C-c h e} @tab @code{histopipe-extract}: extract only
+@item @kbd{C-c h c} @tab @code{histopipe-cluster}: fit the shared clusters again
+@item @kbd{C-c h o} @tab @code{histopipe-slide-cluster}: a slide's own clusters
+@item @kbd{C-c h k} @tab @code{histopipe-stop}
+@item @kbd{C-c h s} @tab @code{histopipe-status}: the slide list
+@item @kbd{C-c h v} @tab @code{histopipe-view-slide}: views of a slide
+@item @kbd{C-c h V} @tab @code{histopipe-view-all}: views of every slide
+@item @kbd{C-c h n} @tab @code{histopipe-name-clusters}
+@item @kbd{C-c h d} @tab @code{histopipe-download-slides}
+@item @kbd{C-c h D} @tab @code{histopipe-download-sample}
+@item @kbd{C-c h u} @tab @code{histopipe-unpack-downloads}
+@item @kbd{C-c h x} @tab @code{histopipe-parquet-to-csv}
+@item @kbd{C-c h p} @tab @code{histopipe-pnd-predict-all}: grade every slide
+@item @kbd{C-c h P} @tab @code{histopipe-pnd-results}
+@end multitable
+
+For the keys of the slide list, @pxref{The slide list}.  In the
+@file{*histopipe*} log, @kbd{k} stops the pipeline and @kbd{s} opens
+the slide list.
+
+@node Customization
+@chapter Customization
+
+@cindex options
+@cindex customization
+@kbd{M-x customize-group @key{RET} histopipe} shows every option.
+
+@heading Folders
+
+@table @code
+@vindex histopipe-venv
+@item histopipe-venv
+The Python venv with HistoEncoder.
+@vindex histopipe-slides-directory
+@item histopipe-slides-directory
+The whole-slide images.
+@vindex histopipe-slide-pattern
+@item histopipe-slide-pattern
+Which files in it are slides, @samp{*.tiff} by default.
+@vindex histopipe-tiles-directory
+@item histopipe-tiles-directory
+The pipeline's output, one folder per slide.
+@vindex histopipe-masks-directory
+@item histopipe-masks-directory
+Downloaded label masks.
+@vindex histopipe-train-csv
+@item histopipe-train-csv
+The PANDA slide list, @file{train.csv}.
+@end table
+
+@heading Tiling
+
+@table @code
+@vindex histopipe-level
+@item histopipe-level
+The pyramid level to cut tiles from; 0, the default, is full
+resolution.
+@vindex histopipe-tile-width
+@item histopipe-tile-width
+Tile size in pixels, 512.
+@vindex histopipe-tile-overlap
+@item histopipe-tile-overlap
+Overlap between neighbouring tiles, from 0 to 1; 0.5 by default.
+@vindex histopipe-max-background
+@item histopipe-max-background
+The largest share of background a kept tile may have, 0.5.
+@end table
+
+@heading Features
+
+@table @code
+@vindex histopipe-model
+@item histopipe-model
+@samp{prostate_small} (the default) or @samp{prostate_medium}.
+@vindex histopipe-num-blocks
+@item histopipe-num-blocks
+How many attention blocks of the network make up the features, 1.
+@vindex histopipe-avg-pool
+@item histopipe-avg-pool
+Non-@code{nil} also appends average-pooled features.
+@vindex histopipe-batch-size
+@item histopipe-batch-size
+Tiles per batch, 16.
+@vindex histopipe-workers
+@item histopipe-workers
+Data loading processes, 4.  Using all cores can hang on Windows.
+@vindex histopipe-use-cpu
+@item histopipe-use-cpu
+Non-@code{nil} extracts on the CPU even when a GPU is found.
+@end table
+
+Changing the model, @code{histopipe-num-blocks} or
+@code{histopipe-avg-pool} changes the features, so the saved shared
+clusters no longer fit; @pxref{Troubleshooting}.
+
+@heading Clusters and views
+
+@table @code
+@item histopipe-clusters
+Numbers of shared clusters, @code{(8 16 32 64)}.
+@item histopipe-slide-clusters
+Number of each slide's own clusters, 8.
+@item histopipe-view-column
+The clustering shown in the views, @samp{n_clusters=8}.
+@vindex histopipe-view-tiles-per-cluster
+@item histopipe-view-tiles-per-cluster
+Example tiles in each grid, 16.
+@vindex histopipe-view-tile-px
+@item histopipe-view-tile-px
+Size in pixels of each example tile, 128.
+@item histopipe-views-after-cluster
+Non-@code{nil}, the default, makes views after clustering.
+@item histopipe-slide-viewer
+The program @key{RET} opens slides with; @code{nil} is the system
+default.
+@item histopipe-status-show-keys
+Non-@code{nil}, the default, shows a key summary above the slide list.
+@item histopipe-view-script
+Your own view script instead of the built-in views.
+@end table
+
+@heading Downloads and CSV
+
+@table @code
+@vindex histopipe-kaggle-competition
+@item histopipe-kaggle-competition
+The Kaggle competition, @samp{prostate-cancer-grade-assessment}.
+@item histopipe-kaggle-token-file
+The file with your Kaggle API token, used when @env{KAGGLE_API_TOKEN}
+is unset.
+@vindex histopipe-download-masks
+@item histopipe-download-masks
+Non-@code{nil}, the default, downloads masks with slides.
+@item histopipe-csv-decimals
+Decimals kept in CSV files, 4.
+@end table
+
+The options of the PANDA ensemble are in @ref{PANDA ensemble}.
+
+@node Running without a GPU
+@chapter Running without a GPU
+
+@cindex CPU
+@cindex speed
+Everything works on the CPU; feature extraction is the slow part.  To
+keep it manageable:
+
+@itemize
+@item
+Set @code{histopipe-use-cpu} to @code{t}.
+@item
+Set @code{histopipe-tile-overlap} to 0.0.  That makes about 4 times
+fewer tiles than 0.5, and still covers all the tissue.
+@item
+Keep @samp{prostate_small}; @samp{prostate_medium} is bigger and
+slower.
+@item
+Time one slide first, with @kbd{r} in the slide list: the log shows
+how long extraction took.
+@end itemize
+
+@node Troubleshooting
+@chapter Troubleshooting
+
+@cindex troubleshooting
+@table @asis
+@item @samp{pip install histoencoder} says ``conflicting dependencies @dots{} torchvision''
+Your Python is 3.12 or newer.  Make the venv with Python 3.11
+(@pxref{Requirements}).
+
+@item The cluster step says a slide ``has 768 features but the cluster model 384''
+The slide's features were extracted with other settings
+(@code{histopipe-num-blocks}, @code{histopipe-avg-pool} or the model)
+than the slides the clusters were fitted to.  Fit the clusters again
+with @kbd{C-c h c}, or extract with the old settings.
+
+@item ``The pipeline is already running''
+Only one run happens at a time.  Wait, or stop it with @kbd{C-c h k}.
+
+@item A download fails with 401 or 403
+There's no token in @file{~/.config/kaggle/access_token} (or
+@code{histopipe-kaggle-token-file}) or in @env{KAGGLE_API_TOKEN}, the
+token is wrong or revoked, or you haven't accepted the competition
+rules.  @xref{Downloading slides}.
+
+@item ``@dots{} is not tiled yet'' when pressing @kbd{x}, @kbd{v} or @kbd{t} in the slide list
+The slide is downloaded but hasn't been through the pipeline.  Press
+@kbd{r} on it.
+
+@item Extraction seems stuck on Windows
+Lower @code{histopipe-workers} to 2, or to 0 to load data in the main
+process.
+
+@item @file{overlay.jpg} looks shifted or the wrong size
+histopipe reads the slide's size through HistoPrep.  If the slide file
+can't be found or opened, it estimates the size and says so in the
+log.  Keep the slide in the slides folder under its original name.
+
+@item Tiling fails with ``Got unexpected extra arguments''
+An older @file{histopipe.el} ran @file{HistoPrep.exe} directly, which
+on Windows expands @samp{*.tiff} itself.  Update histopipe.
+@end table
+
+@node Running the tests
+@chapter Running the tests
+
+@cindex tests
+The tests live in @file{test/}, with stand-in versions of HistoPrep,
+HistoEncoder, kaggle and the clustering scripts in @file{test/w/venv/},
+so they need no real slides, model or downloads.  The stand-ins are
+shell scripts, so the tests run on GNU/Linux or macOS, not in Windows
+Emacs.  From the histopipe folder:
+
+@example
+emacs -Q --batch -L . -l test/histopipe-test.el \
+      -f ert-run-tests-batch-and-exit
+@end example
+
+Two tests use real polars and Pillow, and are skipped unless the
+environment points them at a venv that has both and at test data:
+@env{HISTOPIPE_POLARS_VENVS}, one or more venvs separated by @samp{:};
+@env{HISTOPIPE_TEST_PARQUET}, a folder with @file{features.parquet}
+and @file{clusters.parquet}; and @env{HISTOPIPE_TEST_VIEWS}, a slide
+folder with @file{tiles/}, @file{clusters.parquet} and
+@file{thumbnail.jpeg}.
+
+@node Index
+@unnumbered Index
+
+@printindex cp
+
+@bye
