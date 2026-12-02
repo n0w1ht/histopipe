@@ -49,7 +49,7 @@ runs the HistoEncoder slide-to-clusters pipeline.
 * Cluster views::               Grids, overlay and summary.
 * Naming clusters::             Giving clusters names.
 * Parquet to CSV::              Reading the output in a spreadsheet.
-* Grading slides::              The PANDA ensemble and the Gleason classifier.
+* Grading slides::              ISUP grades from the PANDA ensemble.
 * Key reference::               All keys on one page.
 * Customization::               Every option.
 * Running without a GPU::       Keeping extraction fast enough.
@@ -94,8 +94,8 @@ work that is still missing, so you can add slides, or stop halfway, and
 simply run it again.
 
    HistoEncoder is a research tool.  Clusters group tiles that _look_
-alike; they are not diagnoses or Gleason grades.  The grading models in
-*note Grading slides:: are research models too.
+alike; they are not diagnoses or Gleason grades.  The grading model in
+*note Grading slides:: is a research model too.
 
 
 File: histopipe.info,  Node: How it works,  Next: Installation,  Prev: Overview,  Up: Top
@@ -367,8 +367,8 @@ pipeline runs.
              ├── slide_clusters.parquet the slide's own clusters
              └── slide_cluster_views/   their grids, overlay and summary
 
-   The grading models add their own files to the tiles folder (*note
-Grading slides::).
+   The PANDA ensemble adds its results, ‘pnd_slides.csv’, to the tiles
+folder (*note Grading slides::).
 
 
 File: histopipe.info,  Node: Downloading slides,  Next: Running the pipeline,  Prev: Folders and files,  Up: Top
@@ -420,8 +420,10 @@ Commands
      Unpack slides and masks that were downloaded but are still zipped
      (‘histopipe-unpack-downloads’).
 
-   Choose *radboud* for Gleason work: its masks mark stroma, benign
-tissue and Gleason patterns 3, 4 and 5.  *karolinska* masks only mark
+   A label mask marks what the tissue is, pixel by pixel.  histopipe
+doesn't use the masks itself; they are for your own analyses, such as
+checking what a cluster contains.  *radboud* masks mark stroma, benign
+tissue and Gleason patterns 3, 4 and 5; *karolinska* masks only mark
 benign versus cancer.
 
    Files you already have are skipped.  A slide without a mask is noted
@@ -632,9 +634,9 @@ File: histopipe.info,  Node: The slide list,  Next: Cluster views,  Prev: Cluste
 ‘C-c h s’ lists every slide, downloaded or tiled, with how far the
 pipeline got (‘histopipe-status’):
 
-     Slide                               Tiles  Features  Clusters  Own  PND  True  Gleason
-     000920ad0b612851f8e01bcc880d9b3d     2981  yes       yes       yes  4    4     4+4
-     0005f7aaab2800f6170c399693a96917        -  -         -         -    -    -     -
+     Slide                               Tiles  Features  Clusters  Own  PND  True
+     000920ad0b612851f8e01bcc880d9b3d     2981  yes       yes       yes  4    4
+     0005f7aaab2800f6170c399693a96917        -  -         -         -    -    -
 
 Tiles
      The number of tiles, or ‘-’ when the slide is downloaded but not
@@ -645,9 +647,6 @@ Features, Clusters, Own
 PND, True
      The ISUP grade predicted by the PANDA ensemble, and the true grade
      from ‘train.csv’ (*note Grading slides::).
-Gleason
-     The Gleason score from the Gleason classifier, read from
-     ‘tiles/gleason_slides.csv’.
 
    A summary of the keys is shown above the list, with the column names
 right below it.  Set ‘histopipe-status-show-keys’ to ‘nil’ to hide the
@@ -785,26 +784,12 @@ File: histopipe.info,  Node: Grading slides,  Next: Key reference,  Prev: Parque
 13 Grading slides
 *****************
 
-Two models in the histopipe folder grade slides.  Neither uses the
-clusters.
-
-* Menu:
-
-* PANDA ensemble::              The winning PANDA models, from Emacs.
-* Gleason classifier::          A small classifier on HistoEncoder features.
-
-
-File: histopipe.info,  Node: PANDA ensemble,  Next: Gleason classifier,  Up: Grading slides
-
-13.1 PANDA ensemble
-===================
-
 ‘pnd/pnd_predict.py’ runs the model ensemble that won the PANDA
 challenge (team PND) on your slides, on a CPU. It reads the slide image
 itself and picks its own tiles, so a slide doesn't need to go through
-the pipeline first.  It uses the team's published weights, which are
-licensed CC-BY-NC, for non-commercial use only.  See ‘pnd/README.md’ for
-the Python packages it needs.
+the pipeline first, and it doesn't use the clusters.  It uses the team's
+published weights, which are licensed CC-BY-NC, for non-commercial use
+only.  See ‘pnd/README.md’ for the Python packages it needs.
 
 ‘C-c h p’
      Grade every slide (‘histopipe-pnd-predict-all’).  Slides that are
@@ -840,31 +825,6 @@ without it, download the repository's ZIP and unzip it there as
      the tiles folder.
 ‘histopipe-pnd-threads’
      CPU threads for torch.
-
-
-File: histopipe.info,  Node: Gleason classifier,  Prev: PANDA ensemble,  Up: Grading slides
-
-13.2 Gleason classifier
-=======================
-
-‘gleason/gleason.py’ trains a small classifier on top of HistoEncoder
-features to predict a Gleason pattern for every tile, and a Gleason
-score and ISUP grade for every slide.  It uses histopipe's output
-folders and the Radboud label masks, and runs on a CPU in minutes.  It
-needs the tile and extract steps, and ‘pip install openslide-python
-openslide-bin’ in the venv.
-
-   From your working folder, with the venv active:
-
-     python gleason/gleason.py label     # tile labels from the masks
-     python gleason/gleason.py train     # tested on 20% held-out slides
-     python gleason/gleason.py predict   # a score and a map per slide
-     python gleason/gleason.py evaluate  # predicted vs. true ISUP grade
-
-   The slide score follows the biopsy rule: the most common cancer
-pattern plus the highest other pattern.  The slide list shows each
-slide's score in its Gleason column.  ‘python gleason/gleason.py COMMAND
---help’ lists the options.
 
 
 File: histopipe.info,  Node: Key reference,  Next: Customization,  Prev: Grading slides,  Up: Top
@@ -988,7 +948,7 @@ Downloads and CSV
 ‘histopipe-csv-decimals’
      Decimals kept in CSV files, 4.
 
-   The options of the PANDA ensemble are in *note PANDA ensemble::.
+   The options of the PANDA ensemble are in *note Grading slides::.
 
 
 File: histopipe.info,  Node: Running without a GPU,  Next: Troubleshooting,  Prev: Customization,  Up: Top
@@ -1090,8 +1050,8 @@ Index
 * C-c h k:                               All slides.           (line 16)
 * C-c h n:                               Naming clusters.      (line  6)
 * C-c h o:                               Single steps.         (line 18)
-* C-c h p:                               PANDA ensemble.       (line 13)
-* C-c h P:                               PANDA ensemble.       (line 24)
+* C-c h p:                               Grading slides.       (line 13)
+* C-c h P:                               Grading slides.       (line 24)
 * C-c h r:                               All slides.           (line  6)
 * C-c h s:                               The slide list.       (line  6)
 * C-c h t:                               Single steps.         (line  6)
@@ -1116,7 +1076,6 @@ Index
 * files:                                 Folders and files.    (line  6)
 * fitting clusters:                      Shared clusters.      (line  6)
 * folders:                               Folders and files.    (line  6)
-* Gleason classifier:                    Gleason classifier.   (line  6)
 * HistoEncoder:                          From slide to clusters.
                                                                (line 19)
 * histopipe-avg-pool:                    Customization.        (line 43)
@@ -1138,14 +1097,14 @@ Index
 * histopipe-name-clusters:               Naming clusters.      (line  6)
 * histopipe-num-blocks:                  Customization.        (line 41)
 * histopipe-parquet-to-csv:              Parquet to CSV.       (line  6)
-* histopipe-pnd-directory:               PANDA ensemble.       (line 32)
-* histopipe-pnd-holdout:                 PANDA ensemble.       (line 32)
-* histopipe-pnd-predict-all:             PANDA ensemble.       (line 13)
-* histopipe-pnd-predict-slide:           PANDA ensemble.       (line 19)
-* histopipe-pnd-results:                 PANDA ensemble.       (line 24)
-* histopipe-pnd-script:                  PANDA ensemble.       (line 32)
-* histopipe-pnd-speed:                   PANDA ensemble.       (line 32)
-* histopipe-pnd-threads:                 PANDA ensemble.       (line 32)
+* histopipe-pnd-directory:               Grading slides.       (line 32)
+* histopipe-pnd-holdout:                 Grading slides.       (line 32)
+* histopipe-pnd-predict-all:             Grading slides.       (line 13)
+* histopipe-pnd-predict-slide:           Grading slides.       (line 19)
+* histopipe-pnd-results:                 Grading slides.       (line 24)
+* histopipe-pnd-script:                  Grading slides.       (line 32)
+* histopipe-pnd-speed:                   Grading slides.       (line 32)
+* histopipe-pnd-threads:                 Grading slides.       (line 32)
 * histopipe-run:                         All slides.           (line  6)
 * histopipe-run-slide:                   One slide.            (line  6)
 * histopipe-show-log:                    The log.              (line 16)
@@ -1154,10 +1113,10 @@ Index
 * histopipe-slide-clusters:              Own clusters.         (line  6)
 * histopipe-slide-pattern:               Customization.        (line 14)
 * histopipe-slide-to-csv:                Parquet to CSV.       (line  6)
-* histopipe-slide-viewer:                The slide list.       (line 69)
+* histopipe-slide-viewer:                The slide list.       (line 66)
 * histopipe-slides-directory:            Customization.        (line 12)
 * histopipe-status:                      The slide list.       (line  6)
-* histopipe-status-show-keys:            The slide list.       (line 26)
+* histopipe-status-show-keys:            The slide list.       (line 23)
 * histopipe-stop:                        All slides.           (line 16)
 * histopipe-tile:                        Single steps.         (line  6)
 * histopipe-tile-overlap:                Customization.        (line 31)
@@ -1176,13 +1135,14 @@ Index
 * histopipe-views-after-cluster:         Cluster views.        (line  6)
 * histopipe-workers:                     Customization.        (line 47)
 * installation:                          Emacs setup.          (line  6)
-* ISUP grade:                            PANDA ensemble.       (line  6)
+* ISUP grade:                            Grading slides.       (line  6)
 * k-means:                               Clusters in plain words.
                                                                (line  6)
 * Kaggle:                                Downloading slides.   (line  6)
 * keys:                                  Key reference.        (line  6)
 * log:                                   The log.              (line  6)
 * manual, reading:                       Emacs setup.          (line 33)
+* masks:                                 Downloading slides.   (line 50)
 * naming clusters:                       Naming clusters.      (line  6)
 * one slide:                             One slide.            (line  6)
 * options:                               Customization.        (line  6)
@@ -1190,15 +1150,15 @@ Index
 * overview:                              Overview.             (line  6)
 * own clusters:                          Own clusters.         (line  6)
 * PANDA:                                 Downloading slides.   (line  6)
-* PANDA ensemble:                        PANDA ensemble.       (line  6)
+* PANDA ensemble:                        Grading slides.       (line  6)
 * parquet:                               From slide to clusters.
                                                                (line 39)
 * per-slide clusters:                    Own clusters.         (line  6)
-* PND:                                   PANDA ensemble.       (line  6)
+* PND:                                   Grading slides.       (line  6)
 * prefix key:                            Emacs setup.          (line 29)
 * queue:                                 Inside Emacs.         (line  6)
 * quick start:                           Quick start.          (line  6)
-* QuPath:                                The slide list.       (line 69)
+* QuPath:                                The slide list.       (line 66)
 * requirements:                          Requirements.         (line  6)
 * rerunning:                             What is skipped.      (line  6)
 * research tool:                         Overview.             (line 36)
@@ -1221,40 +1181,38 @@ Index
 
 Tag Table:
 Node: Top605
-Node: Overview2580
-Node: How it works4036
-Node: From slide to clusters4538
-Node: Clusters in plain words6694
-Node: Inside Emacs8470
-Node: Installation10244
-Node: Requirements10508
-Node: Emacs setup11705
-Node: Quick start13215
-Node: Folders and files13836
-Node: Downloading slides15498
-Node: Running the pipeline17609
-Node: All slides18089
-Node: One slide18565
-Node: Single steps19378
-Node: What is skipped20089
-Node: The log20674
-Node: Clusters21159
-Node: Shared clusters21539
-Node: Own clusters23217
-Node: Numbers of clusters23969
-Node: The slide list24555
-Node: Cluster views27039
-Node: Naming clusters28510
-Node: Parquet to CSV29526
-Node: Grading slides30389
-Node: PANDA ensemble30763
-Node: Gleason classifier32756
-Node: Key reference33859
-Node: Customization35086
-Node: Running without a GPU38126
-Node: Troubleshooting38744
-Node: Running the tests40576
-Node: Index41543
+Node: Overview2570
+Node: How it works4025
+Node: From slide to clusters4527
+Node: Clusters in plain words6683
+Node: Inside Emacs8459
+Node: Installation10233
+Node: Requirements10497
+Node: Emacs setup11694
+Node: Quick start13204
+Node: Folders and files13825
+Node: Downloading slides15507
+Node: Running the pipeline17759
+Node: All slides18239
+Node: One slide18715
+Node: Single steps19528
+Node: What is skipped20239
+Node: The log20824
+Node: Clusters21309
+Node: Shared clusters21689
+Node: Own clusters23367
+Node: Numbers of clusters24119
+Node: The slide list24705
+Node: Cluster views27059
+Node: Naming clusters28530
+Node: Parquet to CSV29546
+Node: Grading slides30409
+Node: Key reference32438
+Node: Customization33665
+Node: Running without a GPU36705
+Node: Troubleshooting37323
+Node: Running the tests39155
+Node: Index40122
 
 End Tag Table
 

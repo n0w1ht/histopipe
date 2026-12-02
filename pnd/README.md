@@ -73,7 +73,7 @@ The models were trained on most of PANDA train, so on those slides the full ense
 - **b0:** the same rule. Their b0 folds were never saved, so the script rebuilds them the way `train_famdata-kfolds.py` made them, with `StratifiedKFold(5, shuffle=True, random_state=42)` on their cleaned label file. This should match, but it can't be checked.
 - **Slides removed as noisy:** no model trained on these, so all of them are used. Remember that these labels are the ones the team judged unreliable.
 
-With `--holdout`, a slide usually gets one b1 model or none, plus one b0 model. The `models` column shows which were used. To compare with `gleason.py evaluate`, use `--holdout` on the same slides.
+With `--holdout`, a slide usually gets one b1 model or none, plus one b0 model. The `models` column shows which were used.
 
 ## How faithful is it?
 

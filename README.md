@@ -28,7 +28,6 @@ The full manual, including a simple explanation of how histopipe works, is `hist
 - [Cluster views](#cluster-views)
 - [Naming clusters](#naming-clusters)
 - [Parquet to CSV](#parquet-to-csv)
-- [Gleason classifier](#gleason-classifier)
 - [Key reference](#key-reference)
 - [Customization](#customization)
 - [Running without a GPU](#running-without-a-gpu)
@@ -157,7 +156,7 @@ PANDA slides are large (often 100 MB or more each), so download a handful at a t
 | `C-c h D` | `histopipe-download-sample` | Downloads `train.csv` if needed, then picks N slides you don't have yet from one data provider, spread evenly over ISUP grades 0 to 5. |
 | `C-c h u` | `histopipe-unpack-downloads` | Unpacks slides and masks that were downloaded but are still zipped, including any left in `train_images/` or `train_label_masks/` subfolders by older versions of histopipe. |
 
-Choose **radboud** for Gleason work: its masks mark stroma, benign tissue and Gleason patterns 3, 4 and 5. **karolinska** masks only mark benign versus cancer.
+A label mask marks what the tissue is, pixel by pixel. histopipe doesn't use the masks itself; they are for your own analyses, such as checking what a cluster contains. **radboud** masks mark stroma, benign tissue and Gleason patterns 3, 4 and 5; **karolinska** masks only mark benign versus cancer.
 
 Files you already have are skipped. A slide without a mask is noted in the log, and the other downloads go on. If Kaggle sends a file zipped, histopipe unpacks it.
 
@@ -269,21 +268,6 @@ Parquet files can't be opened in a text editor or Excel. histopipe writes them a
 To make the CSV easier to read, the full tile path becomes just the tile's file name, in the first column, and decimals are rounded to 4 places (`histopipe-csv-decimals`). A single converted file opens in Emacs when it's ready.
 
 `features.csv` is large: one row per tile and 384 feature columns.
-
-## Gleason classifier
-
-`gleason/gleason.py` trains a small classifier on top of HistoEncoder features to predict a Gleason pattern for every tile, and a Gleason score and ISUP grade for every slide. It uses histopipe's output folders and the Radboud label masks, and runs on a CPU in minutes. It also needs `pip install openslide-python openslide-bin` in the venv, to read the masks.
-
-From your working folder, with the venv active, after `C-c h D` (radboud slides with masks) and `C-c h r`:
-
-```bat
-python gleason\gleason.py label      & rem tile labels from the masks -> tiles\<id>\labels.csv
-python gleason\gleason.py train      & rem logistic regression; tests on 20% held-out slides
-python gleason\gleason.py predict    & rem gleason_tiles.csv + gleason_map.jpg per slide, tiles\gleason_slides.csv
-python gleason\gleason.py evaluate   & rem predicted vs. true ISUP grade from train.csv
-```
-
-The slide score follows the biopsy rule: the most common cancer pattern plus the highest other pattern. The status list (`C-c h s`, refresh with `g`) shows each slide's score in its **Gleason** column. `python gleason\gleason.py <command> --help` lists the options. This is a research model, not a diagnostic tool.
 
 ## Key reference
 
@@ -398,7 +382,7 @@ Two tests use real polars and Pillow and are skipped unless you point them at a 
 
 ## PANDA 1st-place ensemble
 
-`pnd/pnd_predict.py` runs the model ensemble that won the PANDA challenge (team PND) on your slides, on a CPU, as a benchmark for the Gleason classifier. It uses their published weights, which are licensed CC-BY-NC, for non-commercial use only. See [pnd/README.md](pnd/README.md) for setup and options.
+`pnd/pnd_predict.py` runs the model ensemble that won the PANDA challenge (team PND) on your slides, on a CPU, and writes an ISUP grade for each. It reads the slide images itself and doesn't use the clusters. It uses their published weights, which are licensed CC-BY-NC, for non-commercial use only. See [pnd/README.md](pnd/README.md) for setup and options.
 
 From Emacs:
 

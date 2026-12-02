@@ -2,7 +2,7 @@
 
 An Emacs package that runs the HistoPrep/HistoEncoder pipeline (whole-slide
 images → tiles → features → clusters → views) as background processes, plus
-two standalone Python graders.  `histopipe.texi` (C-h R histopipe) explains
+a standalone Python grader.  `histopipe.texi` (C-h R histopipe) explains
 how it works for users; read its *How it works* chapter first.
 
 ## Layout
@@ -13,7 +13,6 @@ how it works for users; read its *How it works* chapter first.
 | `histopipe.texi` | The manual.  `histopipe.info` and `dir` are built from it; commit them too, so C-h R works without makeinfo. |
 | `README.md` | The GitHub page; covers the same ground as the manual, shorter. |
 | `Makefile` | `make` rebuilds `histopipe.info` and `dir`. |
-| `gleason/gleason.py` | Gleason classifier on `features.parquet`.  Run by hand, not from Emacs. |
 | `pnd/pnd_predict.py` | PANDA 1st-place ensemble; reads slide images itself, uses no histopipe output.  Run by `histopipe-pnd-*`. |
 | `test/histopipe-test.el` | ERT tests.  `test/w/` holds fixtures and a stub venv. |
 

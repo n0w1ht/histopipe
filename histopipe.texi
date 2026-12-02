@@ -64,7 +64,7 @@ can give it a name such as ``stroma'' or ``tumour glands''.
 * Cluster views::               Grids, overlay and summary.
 * Naming clusters::             Giving clusters names.
 * Parquet to CSV::              Reading the output in a spreadsheet.
-* Grading slides::              The PANDA ensemble and the Gleason classifier.
+* Grading slides::              ISUP grades from the PANDA ensemble.
 * Key reference::               All keys on one page.
 * Customization::               Every option.
 * Running without a GPU::       Keeping extraction fast enough.
@@ -117,7 +117,7 @@ and simply run it again.
 @cindex research tool
 HistoEncoder is a research tool.  Clusters group tiles that
 @emph{look} alike; they are not diagnoses or Gleason grades.  The
-grading models in @ref{Grading slides} are research models too.
+grading model in @ref{Grading slides} is a research model too.
 
 @node How it works
 @chapter How it works
@@ -411,8 +411,8 @@ prostate/
         └── slide_cluster_views/   their grids, overlay and summary
 @end example
 
-The grading models add their own files to the tiles folder
-(@pxref{Grading slides}).
+The PANDA ensemble adds its results, @file{pnd_slides.csv}, to the
+tiles folder (@pxref{Grading slides}).
 
 @node Downloading slides
 @chapter Downloading slides
@@ -477,9 +477,12 @@ Unpack slides and masks that were downloaded but are still zipped
 (@code{histopipe-unpack-downloads}).
 @end table
 
-Choose @strong{radboud} for Gleason work: its masks mark stroma, benign
-tissue and Gleason patterns 3, 4 and 5.  @strong{karolinska} masks only
-mark benign versus cancer.
+@cindex masks
+A label mask marks what the tissue is, pixel by pixel.  histopipe
+doesn't use the masks itself; they are for your own analyses, such as
+checking what a cluster contains.  @strong{radboud} masks mark stroma,
+benign tissue and Gleason patterns 3, 4 and 5; @strong{karolinska}
+masks only mark benign versus cancer.
 
 Files you already have are skipped.  A slide without a mask is noted in
 the log, and the other downloads go on.  If Kaggle sends a file zipped,
@@ -713,9 +716,9 @@ useful to look at.
 pipeline got (@code{histopipe-status}):
 
 @example
-Slide                               Tiles  Features  Clusters  Own  PND  True  Gleason
-000920ad0b612851f8e01bcc880d9b3d     2981  yes       yes       yes  4    4     4+4
-0005f7aaab2800f6170c399693a96917        -  -         -         -    -    -     -
+Slide                               Tiles  Features  Clusters  Own  PND  True
+000920ad0b612851f8e01bcc880d9b3d     2981  yes       yes       yes  4    4
+0005f7aaab2800f6170c399693a96917        -  -         -         -    -    -
 @end example
 
 @table @asis
@@ -727,9 +730,6 @@ Whether the slide has features, shared clusters and its own clusters.
 @item PND, True
 The ISUP grade predicted by the PANDA ensemble, and the true grade from
 @file{train.csv} (@pxref{Grading slides}).
-@item Gleason
-The Gleason score from the Gleason classifier, read from
-@file{tiles/gleason_slides.csv}.
 @end table
 
 @vindex histopipe-status-show-keys
@@ -893,24 +893,14 @@ row per tile and 384 feature columns.
 @node Grading slides
 @chapter Grading slides
 
-Two models in the histopipe folder grade slides.  Neither uses the
-clusters.
-
-@menu
-* PANDA ensemble::              The winning PANDA models, from Emacs.
-* Gleason classifier::          A small classifier on HistoEncoder features.
-@end menu
-
-@node PANDA ensemble
-@section PANDA ensemble
-
 @cindex PANDA ensemble
 @cindex PND
 @cindex ISUP grade
 @file{pnd/pnd_predict.py} runs the model ensemble that won the PANDA
 challenge (team PND) on your slides, on a CPU.  It reads the slide image
 itself and picks its own tiles, so a slide doesn't need to go through
-the pipeline first.  It uses the team's published weights, which are
+the pipeline first, and it doesn't use the clusters.  It uses the
+team's published weights, which are
 licensed CC-BY-NC, for non-commercial use only.  See
 @file{pnd/README.md} for the Python packages it needs.
 
@@ -963,31 +953,6 @@ or next to the tiles folder.
 @item histopipe-pnd-threads
 CPU threads for torch.
 @end table
-
-@node Gleason classifier
-@section Gleason classifier
-
-@cindex Gleason classifier
-@file{gleason/gleason.py} trains a small classifier on top of
-HistoEncoder features to predict a Gleason pattern for every tile, and a
-Gleason score and ISUP grade for every slide.  It uses histopipe's
-output folders and the Radboud label masks, and runs on a CPU in
-minutes.  It needs the tile and extract steps, and
-@samp{pip install openslide-python openslide-bin} in the venv.
-
-From your working folder, with the venv active:
-
-@example
-python gleason/gleason.py label     # tile labels from the masks
-python gleason/gleason.py train     # tested on 20% held-out slides
-python gleason/gleason.py predict   # a score and a map per slide
-python gleason/gleason.py evaluate  # predicted vs. true ISUP grade
-@end example
-
-The slide score follows the biopsy rule: the most common cancer pattern
-plus the highest other pattern.  The slide list shows each slide's
-score in its Gleason column.  @samp{python gleason/gleason.py
-@var{command} --help} lists the options.
 
 @node Key reference
 @chapter Key reference
@@ -1135,7 +1100,7 @@ Non-@code{nil}, the default, downloads masks with slides.
 Decimals kept in CSV files, 4.
 @end table
 
-The options of the PANDA ensemble are in @ref{PANDA ensemble}.
+The options of the PANDA ensemble are in @ref{Grading slides}.
 
 @node Running without a GPU
 @chapter Running without a GPU
