@@ -5,12 +5,14 @@ histopipe runs the whole [HistoEncoder](https://github.com/jopo666/HistoEncoder)
 1. **Download** prostate slides and their label masks from the [PANDA](https://www.kaggle.com/c/prostate-cancer-grade-assessment) Kaggle competition.
 2. **Tile**: HistoPrep cuts each slide into small tile images of tissue.
 3. **Extract**: HistoEncoder turns every tile into a feature vector.
-4. **Cluster**: HistoEncoder groups the tiles of all slides into clusters of similar tissue.
+4. **Cluster**: k-means groups the tiles of all slides into shared clusters of similar tissue. Each slide can also be clustered on its own.
 5. **View and name**: for each slide, histopipe draws example tiles from every cluster and colours the slide thumbnail by cluster. You give each cluster a name, such as "stroma" or "tumour glands".
 
 Every step runs in the background, and its output appears in the `*histopipe*` buffer. Each step only does the work that is still missing, so you can add slides or stop halfway and simply run it again.
 
 HistoEncoder is a research tool. Clusters group tiles that *look* alike; they are not diagnoses or Gleason grades.
+
+The full manual, including a simple explanation of how histopipe works, is `histopipe.texi`. In Emacs, read it with `C-h R histopipe` once the folder is on `Info-additional-directory-list` (see [Installation](#installation)). Run `make` to rebuild `histopipe.info` after editing it.
 
 ---
 
@@ -42,8 +44,7 @@ HistoEncoder is a research tool. Clusters group tiles that *look* alike; they ar
 - **Python 3.11** in a virtual environment (venv). Python 3.12 and newer cannot install HistoEncoder, because it needs torchvision 0.15.
 - In that venv:
   - **PyTorch 2.0.1 and torchvision 0.15.2**, installed first.
-  - **histoencoder**, which brings HistoPrep, polars and Pillow with it.
-  - **polars below 1.0**. HistoEncoder's cluster step uses a polars function that was removed in 1.0.
+  - **histoencoder**, which brings HistoPrep, polars, scikit-learn and Pillow with it.
   - **kaggle**, only if you download slides with histopipe.
 
 Set up the venv on Windows like this (in Command Prompt, from your working folder):
@@ -57,7 +58,7 @@ pip install torch==2.0.1 torchvision==0.15.2
 rem NVIDIA GPU instead:
 rem pip install torch==2.0.1 torchvision==0.15.2 --index-url https://download.pytorch.org/whl/cu118
 
-pip install histoencoder "polars<1" kaggle
+pip install histoencoder kaggle
 python -c "import histoencoder.functional as F; print('ok')"
 ```
 
@@ -65,14 +66,19 @@ You don't need to activate the venv to use histopipe. It runs the programs in th
 
 ## Installation
 
-Save `histopipe.el` in `~/.emacs.d/lisp/` and add this to your init file. Change the paths to your own folders; forward slashes work on Windows.
+Put the `histopipe` folder in `~/.emacs.d/lisp/` and add this to your init file. Change the paths to your own folders; forward slashes work on Windows.
 
 ```elisp
 (use-package histopipe
-  :load-path "~/.emacs.d/lisp/"
+  :load-path "~/.emacs.d/lisp/histopipe/"
   :commands (histopipe-run histopipe-status
              histopipe-download-slides histopipe-download-sample)
   :bind-keymap ("C-c h" . histopipe-command-map)
+  :init
+  ;; The manual on C-h R histopipe
+  (with-eval-after-load 'info
+    (add-to-list 'Info-additional-directory-list
+                 (expand-file-name "~/.emacs.d/lisp/histopipe/")))
   :custom
   (histopipe-venv             "~/prostate/histo-env")
   (histopipe-slides-directory "~/prostate/slides")
@@ -112,14 +118,17 @@ prostate/
 ├── masks/<id>_mask.tiff             label masks
 └── tiles/
     ├── cluster_names.csv            your names for the clusters
+    ├── cluster_model.npz / .json    histopipe: the centres of the shared clusters
     └── <id>/                        one folder per slide
         ├── tiles/                   the tile images
         ├── metadata.parquet         HistoPrep: tile positions
         ├── thumbnail.jpeg           HistoPrep: small picture of the slide
         ├── thumbnail_tiles.jpeg     HistoPrep: the same with the tiles drawn on
         ├── features.parquet         HistoEncoder: one feature vector per tile
-        ├── clusters.parquet         HistoEncoder: the cluster of each tile
-        └── cluster_views/           histopipe: grids, overlay and summary
+        ├── clusters.parquet         histopipe: the shared cluster of each tile
+        ├── cluster_views/           histopipe: grids, overlay and summary
+        ├── slide_clusters.parquet   histopipe: the slide's own clusters
+        └── slide_cluster_views/     histopipe: their grids, overlay and summary
 ```
 
 ## Downloading slides from Kaggle
@@ -161,28 +170,43 @@ Files you already have are skipped. A slide without a mask is noted in the log, 
 | `C-u C-u C-c h r` | | Also redoes slides that are already tiled or extracted. |
 | `C-c h t` | `histopipe-tile` | Only tiling. |
 | `C-c h e` | `histopipe-extract` | Only feature extraction. |
-| `C-c h c` | `histopipe-cluster` | Only clustering. With `C-u`, asks for the numbers of clusters. |
+| `C-c h c` | `histopipe-cluster` | Fits the shared clusters again, to every slide. This renumbers them. With `C-u`, asks for the numbers of clusters. |
+| `C-c h o` | `histopipe-slide-cluster` | Clusters one slide on its own and opens the views. With `C-u`, asks for the number of clusters. |
 | `C-c h k` | `histopipe-stop` | Stops the running step and the rest of the queue. |
 
 What each step skips:
 
 - **Tile** skips slides whose folder already has `metadata.parquet`. A slide whose tiling was interrupted is tiled again.
 - **Extract** skips slide folders that already have `features.parquet`.
-- **Cluster** always redoes **all** slides together. That keeps cluster numbers consistent: cluster 3 is the same kind of tissue on every slide.
+- **Cluster** only gives clusters to slides that don't have them yet, and leaves the others as they are. See below.
 
 Clustering is done for each number in `histopipe-clusters` (8, 16, 32 and 64 by default). Each becomes a column of `clusters.parquet`, named `n_clusters=8`, `n_clusters=16` and so on.
+
+### Shared clusters
+
+The clusters in `clusters.parquet` are shared by all slides: cluster 3 is the same kind of tissue on every slide. That is what lets cluster names apply everywhere and the shares in `summary.csv` be compared between slides.
+
+- **The first time**, k-means is fitted to the tiles of every slide with features. The cluster centres are saved in `tiles/cluster_model.npz`, with a description in `cluster_model.json`.
+- **After that**, a new slide's tiles each get the cluster of the nearest saved centre. The other slides keep their numbers, so names and views stay valid.
+- **`C-c h c` fits again**, to every slide. Do this after adding many slides that look different from the ones the model was fitted to. It **renumbers the clusters**, so cluster names, views and anything else keyed by cluster number no longer match.
+- The model is also fitted again when `histopipe-clusters` asks for a number of clusters it doesn't have.
+- **Clusters made by older versions of histopipe**, with HistoEncoder, are kept: the first run saves the average features of each existing cluster as its centre, without rewriting any `clusters.parquet`. The nearest centre gives 96 to 98% of the old tiles the cluster they already had, so new slides are assigned the same way, apart from a few tiles near the boundaries.
+
+### Each slide's own clusters
+
+`o` in the slide list, or `C-c h o`, clusters one slide on its own features into `histopipe-slide-clusters` clusters (8 by default), in `slide_clusters.parquet`, and shows them in `slide_cluster_views`. These follow the slide's own tissue more finely, but their numbers mean nothing on another slide: own cluster 2 has nothing to do with shared cluster 2 or with own cluster 2 of another slide. They are not named. They never change the shared clusters, and `r` makes them too.
 
 ## The slide list
 
 **`C-c h s`** lists every slide, downloaded or tiled, with how far the pipeline got:
 
 ```
-Slide                                   Tiles  Features  Clusters
-000920ad0b612851f8e01bcc880d9b3d         2981  yes       yes
-0005f7aaab2800f6170c399693a96917            -  -         -
+Slide                                   Tiles  Features  Clusters  Own
+000920ad0b612851f8e01bcc880d9b3d         2981  yes       yes       yes
+0005f7aaab2800f6170c399693a96917            -  -         -         -
 ```
 
-A `-` under Tiles means the slide is downloaded but not tiled yet. PND is the ISUP grade predicted by the PANDA ensemble and True the grade in `train.csv`.
+A `-` under Tiles means the slide is downloaded but not tiled yet. Own says whether the slide has its own clusters. PND is the ISUP grade predicted by the PANDA ensemble and True the grade in `train.csv`.
 
 A summary of the keys is shown above the list, with the column names right below it; `?` lists every key. Set `histopipe-status-show-keys` to nil to hide the summary and keep the column names fixed in the header line instead.
 
@@ -194,11 +218,13 @@ Ordinary image viewers can struggle with whole-slide images, which are often ten
 | `d` | Opens its folder in Dired. |
 | `t` | Shows the thumbnail with its tiles drawn on. |
 | `v` | Makes its cluster views and opens them. `C-u v` asks which clustering to show. |
+| `o` | Clusters it on its own and opens those views (see [Each slide's own clusters](#each-slides-own-clusters)). `C-u o` asks for the number of clusters. |
 | `n` | Names its clusters, one grid at a time. |
 | `x` | Writes all its parquet files as CSV. |
 | `p` | Grades it with the PANDA ensemble (see [PANDA 1st-place ensemble](#panda-1st-place-ensemble)). |
 | `P` | Opens the ensemble's results, `pnd_slides.csv`. |
-| `r` | Runs the pipeline. |
+| `r` | Runs the pipeline on this slide alone: tiles it, extracts its features, gives it the nearest saved shared clusters, clusters it on its own, and makes the views of both. Other slides are not touched, unless there is no saved cluster model yet. `C-u r` redoes its tiles and features. |
+| `R` | Runs the pipeline on every slide. |
 | `k` | Stops the pipeline. |
 | `l` | Shows the `*histopipe*` log. |
 | `g` | Refreshes the list. |
@@ -207,7 +233,7 @@ Ordinary image viewers can struggle with whole-slide images, which are often ten
 
 ## Cluster views
 
-After clustering, histopipe writes a `cluster_views` folder into every slide folder (turn this off with `histopipe-views-after-cluster`):
+After clustering, histopipe writes a `cluster_views` folder into the folder of each slide it clustered (turn this off with `histopipe-views-after-cluster`). Own clusters get the same files in `slide_cluster_views`, without names:
 
 - **`cluster_0.jpg` … `cluster_7.jpg`**: a grid of 16 example tiles from each cluster, with the cluster's name and tile count on top. Flip through these to see what each cluster is.
 - **`overlay.jpg`**: the slide thumbnail with every tile coloured by its cluster, and a legend, so you can see where each pattern sits on the tissue.
@@ -231,7 +257,7 @@ Press **`n`** on a slide in the slide list. histopipe shows each cluster's grid 
 
 The names are saved in `tiles/cluster_names.csv` and apply to **every** slide, since cluster numbers are shared. After naming, the slide's views are redone so the legend and summary show the names. Press `C-c h V` to update the other slides.
 
-Names belong to one clustering: names for `n_clusters=8` don't carry over to `n_clusters=16`. **If you add slides and cluster again, the cluster numbers change**, so name the clusters again.
+Names belong to one clustering: names for `n_clusters=8` don't carry over to `n_clusters=16`. New slides get the saved clusters, so names stay valid. **If you fit the clusters again with `C-c h c`, the numbers change**, so name the clusters again.
 
 ## Parquet to CSV
 
@@ -266,7 +292,9 @@ Bind `histopipe-command-map` to a prefix, here `C-c h`:
 | Key | Command |
 |-----|---------|
 | `C-c h r` | `histopipe-run`: the whole pipeline |
-| `C-c h t` / `e` / `c` | tile / extract / cluster only |
+| `C-c h t` / `e` | tile / extract only |
+| `C-c h c` | `histopipe-cluster`: fit the shared clusters again |
+| `C-c h o` | `histopipe-slide-cluster`: a slide's own clusters |
 | `C-c h k` | `histopipe-stop` |
 | `C-c h s` | `histopipe-status`: the slide list |
 | `C-c h v` | `histopipe-view-slide`: cluster views of a slide |
@@ -307,7 +335,8 @@ In the `*histopipe*` log, `k` stops the pipeline and `s` opens the slide list.
 | `histopipe-workers` | `4` | Data loading processes. All cores can hang on Windows. |
 | `histopipe-use-cpu` | `nil` | `t` to skip the GPU check |
 | **Clusters and views** | | |
-| `histopipe-clusters` | `(8 16 32 64)` | Numbers of clusters |
+| `histopipe-clusters` | `(8 16 32 64)` | Numbers of shared clusters |
+| `histopipe-slide-clusters` | `8` | Number of each slide's own clusters |
 | `histopipe-view-column` | `"n_clusters=8"` | Clustering shown in the views |
 | `histopipe-view-tiles-per-cluster` | `16` | Example tiles per grid |
 | `histopipe-view-tile-px` | `128` | Size of each example tile |
@@ -335,8 +364,8 @@ Everything works on the CPU; feature extraction is the slow part. To keep it man
 **`pip install histoencoder` says "Cannot install … conflicting dependencies … torchvision".**
 Your Python is 3.12 or newer. Make the venv with Python 3.11, as in [Requirements](#requirements).
 
-**The cluster step fails with "has no attribute 'groupby'".**
-Your polars is 1.0 or newer. Run `pip install "polars<1"` in the venv. The log suggests this too.
+**The cluster step says a slide "has 768 features but the cluster model 384".**
+The features were extracted with other settings (`histopipe-num-blocks`, `histopipe-avg-pool` or the model) than the slides the clusters were fitted to. Fit them again with `C-c h c`, or extract with the old settings.
 
 **Tiling fails with "Got unexpected extra arguments".**
 You have an older histopipe.el that ran `HistoPrep.exe` directly. On Windows that program expands `*.tiff` into a list of file names before reading it. Update histopipe.el; it now starts HistoPrep through Python.

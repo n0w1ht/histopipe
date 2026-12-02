@@ -30,14 +30,18 @@
 ;;
 ;;   1. Tile     HistoPrep cuts slides into tiles
 ;;   2. Extract  HistoEncoder extracts a feature vector per tile
-;;   3. Cluster  HistoEncoder clusters the features of all slides together
+;;   3. Cluster  k-means groups the tiles of all slides into shared clusters
 ;;
 ;; The executables are taken from a Python virtual environment
 ;; (`histopipe-venv'), so it does not need to be activated.  Each step
 ;; only does what is missing: slides that are already tiled or already
 ;; have features are skipped, so the pipeline can be re-run after adding
-;; slides or after an interruption.  Clustering always redoes every
-;; slide, so cluster ids mean the same tissue pattern on every slide.
+;; slides or after an interruption.  The shared clusters are fitted
+;; once and their centres saved in cluster_model.npz; new slides get the
+;; nearest saved cluster, so a cluster id means the same tissue pattern
+;; on every slide and adding a slide does not renumber the others.
+;; `C-c h c' fits them again.  Each slide can also be clustered on its
+;; own (`o' in the status buffer), kept apart in slide_clusters.parquet.
 ;;
 ;; Quick start:
 ;;
@@ -49,8 +53,8 @@
 ;;
 ;; Then `C-c h r' runs the whole pipeline (with a prefix argument it
 ;; asks for the folders first), `C-c h s' shows which slides are done,
-;; and `C-c h k' stops a running step.  In the status buffer, RET opens
-;; a slide's folder, `t' its tile thumbnail and `x' writes its parquet
+;; and `C-c h k' stops a running step.  In the status buffer, `r' runs
+;; the pipeline on the slide under the cursor, RET opens a slide's folder, `t' its tile thumbnail and `x' writes its parquet
 ;; files as CSV (`C-c h x' converts any parquet file, or the marked
 ;; ones in Dired).
 ;;
@@ -151,8 +155,15 @@ on `exec-path'."
   :type 'boolean)
 
 (defcustom histopipe-clusters '(8 16 32 64)
-  "Numbers of clusters; each becomes a column of clusters.parquet."
+  "Numbers of shared clusters; each becomes a column of clusters.parquet."
   :type '(repeat integer))
+
+(defcustom histopipe-slide-clusters 8
+  "Number of clusters in each slide's own clustering, slide_clusters.parquet.
+These split one slide by its own tissue, so cluster 2 of one slide
+has nothing to do with cluster 2 of another.  Compare slides with
+the shared clusters, `histopipe-clusters'."
+  :type 'integer)
 
 (defcustom histopipe-view-column "n_clusters=8"
   "Clustering shown in cluster_views, a column of clusters.parquet."
@@ -167,7 +178,7 @@ on `exec-path'."
   :type 'integer)
 
 (defcustom histopipe-views-after-cluster t
-  "Non-nil makes cluster_views for every slide after the cluster step."
+  "Non-nil makes the views of each slide the cluster steps cluster."
   :type 'boolean)
 
 (defcustom histopipe-view-script nil
@@ -311,25 +322,262 @@ Windows, turning one --input pattern into many arguments.")
                (and histopipe-use-cpu '("--use-cpu"))
                (and histopipe--overwrite '("--overwrite"))))))))
 
-(defun histopipe--cluster-command ()
-  "Return (DESCRIPTION . ARGV) for the cluster step."
-  (let ((done (cl-remove-if-not (lambda (d) (histopipe--has d "features.parquet"))
-                                (histopipe--slide-dirs))))
+(defconst histopipe--cluster-script
+  "import json, os, sys
+import numpy as np
+import polars as pl
+
+tiles, mode, ks = sys.argv[1:4]
+targets = sys.argv[4:]
+ks = [int(k) for k in ks.split(',')]
+columns = [f'n_clusters={k}' for k in ks]
+model_file = os.path.join(tiles, 'cluster_model.npz')
+info_file = os.path.join(tiles, 'cluster_model.json')
+
+def slide_dirs():
+    return sorted(p for p in (os.path.join(tiles, d) for d in os.listdir(tiles) if not d.startswith('.'))
+                  if os.path.isdir(os.path.join(p, 'tiles'))
+                  and os.path.exists(os.path.join(p, 'features.parquet')))
+
+def has_clusters(d):
+    return os.path.exists(os.path.join(d, 'clusters.parquet'))
+
+def read(d):
+    df = pl.read_parquet(os.path.join(d, 'features.parquet'))
+    feats = [c for c in df.columns if c.startswith('feat')]
+    return df.select([c for c in df.columns if c not in feats]), df.select(feats).to_numpy().astype(np.float64)
+
+def nearest(centres, X):
+    # Clusters without tiles when adopted have no centre (NaN).
+    ok = np.flatnonzero(np.isfinite(centres).all(axis=1))
+    C = centres[ok]
+    return ok[((C * C).sum(axis=1) - 2 * X @ C.T).argmin(axis=1)].astype(np.int32)
+
+def save(centres, dirs, source):
+    np.savez(model_file, **centres)
+    with open(info_file, 'w', encoding='utf-8') as f:
+        json.dump({'columns': list(centres), 'source': source,
+                   'feature_dim': int(next(iter(centres.values())).shape[1]),
+                   'slides': [os.path.basename(d) for d in dirs]}, f, indent=1)
+    print(f'Saved the centres of {len(dirs)} slides in {model_file}', flush=True)
+
+if targets == ['--all']:
+    targets = slide_dirs()
+elif targets == ['--missing']:
+    targets = [d for d in slide_dirs() if not has_clusters(d)]
+else:
+    targets = [os.path.join(tiles, t) for t in targets]
+
+if mode == 'fit':
+    from sklearn.cluster import MiniBatchKMeans
+    dirs = slide_dirs()
+    X = np.concatenate([read(d)[1] for d in dirs])
+    centres = {}
+    for c, k in zip(columns, ks):
+        if k > len(X):
+            sys.exit(f'Cannot make {k} clusters of {len(X)} tiles')
+        print(f'Fitting {k} clusters to {len(X)} tiles of {len(dirs)} slides', flush=True)
+        centres[c] = MiniBatchKMeans(n_clusters=k, n_init='auto', random_state=0).fit(X).cluster_centers_
+    save(centres, dirs, 'fit')
+    targets = dirs
+elif mode == 'adopt':
+    # The centre of each existing cluster is the mean of its tiles' features.
+    dirs = [d for d in slide_dirs() if has_clusters(d)]
+    sums, counts = {}, {}
+    for d in dirs:
+        meta, X = read(d)
+        clusters = pl.read_parquet(os.path.join(d, 'clusters.parquet'))
+        missing = [c for c in columns if c not in clusters.columns]
+        if missing:
+            sys.exit(f'{d}/clusters.parquet has no {missing}; refit the clusters instead')
+        row = {p: i for i, p in enumerate(meta['path'].to_list())}
+        pairs = [(i, row[p]) for i, p in enumerate(clusters['path'].to_list()) if p in row]
+        rows = np.array([r for _, r in pairs], dtype=int)
+        for c, k in zip(columns, ks):
+            labels = np.array(clusters[c].to_list())[[i for i, _ in pairs]]
+            sums.setdefault(c, np.zeros((k, X.shape[1])))
+            counts.setdefault(c, np.zeros(k))
+            np.add.at(sums[c], labels, X[rows])
+            np.add.at(counts[c], labels, 1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        save({c: sums[c] / counts[c][:, None] for c in columns}, dirs, 'adopted')
+elif mode != 'assign':
+    sys.exit(f'Unknown mode {mode}')
+
+with np.load(model_file) as z:
+    centres = {c: z[c] for c in columns}
+for d in targets:
+    meta, X = read(d)
+    if X.shape[1] != centres[columns[0]].shape[1]:
+        sys.exit(f'{d} has {X.shape[1]} features but the cluster model {centres[columns[0]].shape[1]}; '
+                 'refit the clusters')
+    meta.with_columns([pl.Series(c, nearest(centres[c], X)) for c in columns]).write_parquet(
+        os.path.join(d, 'clusters.parquet'))
+    print(f'{os.path.basename(d)}: {len(X)} tiles', flush=True)
+"
+  "Fits, adopts or assigns the shared clusters.
+Arguments: TILES-FOLDER MODE NUMBERS TARGET..., NUMBERS separated by
+commas.  MODE fit fits k-means to every slide with features and
+saves the centres in cluster_model.npz; adopt saves the centres of
+the clusters.parquet files already there.  Then, and in mode assign,
+each TARGET slide gets the cluster of the nearest centre.  TARGET is
+slide folder names, --missing (slides without clusters.parquet) or
+--all.  Fit writes every slide.")
+
+(defun histopipe--cluster-model-columns ()
+  "Columns of the saved cluster model, or nil when there is none."
+  (let ((info (expand-file-name "cluster_model.json" (histopipe--tiles))))
+    (when (and (file-exists-p info)
+               (file-exists-p (expand-file-name "cluster_model.npz" (histopipe--tiles))))
+      (with-temp-buffer
+        (insert-file-contents info)
+        (append (gethash "columns" (json-parse-buffer)) nil)))))
+
+(defun histopipe--cluster-command (&optional refit slides)
+  "Return (DESCRIPTION . ARGV) for the shared clusters, or why they are skipped.
+The first time, or with REFIT, k-means is fitted to every slide with
+features and the centres are saved in cluster_model.npz in the tiles
+folder.  This renumbers the clusters.  Later runs give the slides
+without clusters, or SLIDES (names), the cluster of the nearest
+centre, so the other slides keep their numbers.  Clusters made
+before there was a saved model are kept: their centres become it."
+  (let* ((done (cl-remove-if-not (lambda (d) (histopipe--has d "features.parquet"))
+                                 (histopipe--slide-dirs)))
+         (clustered (cl-remove-if-not (lambda (d) (histopipe--has d "clusters.parquet")) done))
+         (model (histopipe--cluster-model-columns))
+         (columns (mapcar (lambda (k) (format "n_clusters=%d" k)) histopipe-clusters))
+         (mode (cond (refit "fit")
+                     (model (if (cl-subsetp columns model :test #'equal) "assign" "fit"))
+                     (clustered "adopt")
+                     (t "fit")))
+         (targets (cond ((equal mode "fit") done)
+                        (slides (mapcar #'histopipe--slide-dir slides))
+                        (histopipe--overwrite done)
+                        (t (cl-remove-if (lambda (d) (member d clustered)) done)))))
     (unless done
       (user-error "No features.parquet in %s; run the extract step first" (histopipe--tiles)))
+    (dolist (dir targets)
+      (unless (histopipe--has dir "features.parquet")
+        (user-error "%s has no features.parquet; run the extract step first"
+                    (file-name-nondirectory dir))))
+    (if (and (equal mode "assign") (null targets))
+        (format "all %d slides have clusters, skipping" (length done))
+      (when histopipe-views-after-cluster
+        ;; Run after this step, before anything queued later.
+        (setq histopipe--queue
+              (append (mapcar (lambda (d) (histopipe--view-step d histopipe-view-column)) targets)
+                      histopipe--queue)))
+      (cons (pcase mode
+              ("fit" (format "Fitting %s clusters to %d slides%s"
+                             (mapconcat #'number-to-string histopipe-clusters ", ") (length done)
+                             (if clustered "; this renumbers the clusters, so names and views made before no longer match" "")))
+              ("adopt" (format "Keeping the clusters of %d slides as the cluster model, assigning %d more"
+                               (length clustered) (length targets)))
+              (_ (format "Assigning %d slides to the saved clusters" (length targets))))
+            (append (list (histopipe--executable "python") "-c" histopipe--cluster-script
+                          (directory-file-name (histopipe--tiles)) mode
+                          (mapconcat #'number-to-string histopipe-clusters ","))
+                    (cond ((equal mode "fit") nil)
+                          (slides slides)
+                          (histopipe--overwrite '("--all"))
+                          (t '("--missing"))))))))
+
+(defconst histopipe--slide-cluster-script
+  "import os, sys
+import numpy as np
+import polars as pl
+from sklearn.cluster import MiniBatchKMeans
+
+slide_dir, k = sys.argv[1], int(sys.argv[2])
+df = pl.read_parquet(os.path.join(slide_dir, 'features.parquet'))
+feats = [c for c in df.columns if c.startswith('feat')]
+X = df.select(feats).to_numpy()
+if k > len(X):
+    sys.exit(f'Cannot make {k} clusters of {len(X)} tiles')
+labels = MiniBatchKMeans(n_clusters=k, n_init='auto', random_state=0).fit_predict(X).astype(np.int32)
+df.select([c for c in df.columns if c not in feats]).with_columns(
+    [pl.Series(f'n_clusters={k}', labels)]).write_parquet(os.path.join(slide_dir, 'slide_clusters.parquet'))
+print(f'{os.path.basename(slide_dir)}: {len(X)} tiles in {k} clusters of its own')
+"
+  "Clusters one slide by its own features into slide_clusters.parquet.
+Arguments: SLIDE-FOLDER NUMBER-OF-CLUSTERS.")
+
+(defun histopipe--slide-cluster-command (slide)
+  "Return (DESCRIPTION . ARGV) for SLIDE's own clusters, then queue their views."
+  (let ((dir (histopipe--slide-dir slide)))
+    (unless (histopipe--has dir "features.parquet")
+      (user-error "%s has no features.parquet; run the extract step first" slide))
     (when histopipe-views-after-cluster
-      ;; Run after this step, before anything queued later.
-      (setq histopipe--queue
-            (append (mapcar (lambda (d) (histopipe--view-step d histopipe-view-column)) done)
-                    histopipe--queue)))
-    (cons (format "Clustering %d slides into %s clusters" (length done)
-                  (mapconcat #'number-to-string histopipe-clusters ", "))
-          (append
-           (list (histopipe--executable "HistoEncoder") "cluster"
-                 "--input_dir" (directory-file-name (histopipe--tiles))
-                 "--overwrite")
-           (cl-mapcan (lambda (n) (list "--num-clusters" (number-to-string n)))
-                      histopipe-clusters)))))
+      (push (histopipe--view-step dir (format "n_clusters=%d" histopipe-slide-clusters) t)
+            histopipe--queue))
+    (cons (format "Clustering %s into %d clusters of its own" slide histopipe-slide-clusters)
+          (list (histopipe--executable "python") "-c" histopipe--slide-cluster-script
+                dir (number-to-string histopipe-slide-clusters)))))
+
+;;;; Commands for one slide
+
+(defconst histopipe--extract-script
+  "import sys
+from pathlib import Path
+import histoencoder.functional as F
+from histoencoder._cli._extract import DEFAULTS, prepare_encoder, prepare_loader
+slide_dir, model, blocks, avg_pool, batch, workers, cpu = sys.argv[1:]
+slide_dir, cpu = Path(slide_dir), cpu == '1'
+encoder = prepare_encoder(model, use_cpu=cpu)
+loader = prepare_loader(tile_paths=list((slide_dir / 'tiles').iterdir()),
+                        input_size=DEFAULTS['input_size'], batch_size=int(batch),
+                        num_samples=DEFAULTS['num_samples'], num_workers=int(workers),
+                        use_cpu=cpu)
+F.save_features(output_dir=slide_dir, loader=loader, encoder=encoder,
+                num_blocks=int(blocks), avg_pool=avg_pool == '1', overwrite=True, verbose=True)
+print(f'Wrote {slide_dir / \"features.parquet\"}')
+"
+  "Extracts the features of one slide folder.
+HistoEncoder extract only takes the folder of all slides.
+Arguments: SLIDE-FOLDER MODEL NUM-BLOCKS AVG-POOL BATCH-SIZE
+NUM-WORKERS USE-CPU, the flags as 1 or 0.")
+
+(defun histopipe--glob-quote (file)
+  "FILE with glob wildcards escaped, for HistoPrep's --input pattern."
+  (replace-regexp-in-string "[][*?]" "[\\&]" file))
+
+(defun histopipe--slide-tile-command (slide)
+  "Return (DESCRIPTION . ARGV) for tiling SLIDE alone, or why it is skipped."
+  (let ((file (histopipe--slide-file slide)))
+    (cond
+     ((and (not histopipe--overwrite) (histopipe--tiled-p (histopipe--slide-dir slide)))
+      (format "%s already tiled, skipping" slide))
+     ((null file) (user-error "%s is not in %s" slide (histopipe--slides)))
+     (t (cons (format "Tiling %s" slide)
+              (append
+               (list (histopipe--executable "python") "-c" histopipe--histoprep-script
+                     "--input" (histopipe--glob-quote file)
+                     "--output" (directory-file-name (histopipe--tiles))
+                     "--level" (histopipe--number histopipe-level)
+                     "--width" (histopipe--number histopipe-tile-width)
+                     "--overlap" (histopipe--number histopipe-tile-overlap)
+                     "--max-background" (histopipe--number histopipe-max-background)
+                     "--num-workers" (histopipe--number histopipe-workers)
+                     "--unfinished")
+               (and histopipe--overwrite '("--overwrite"))))))))
+
+(defun histopipe--slide-extract-command (slide)
+  "Return (DESCRIPTION . ARGV) for the features of SLIDE alone.
+Or a string saying why it is skipped."
+  (let ((dir (histopipe--slide-dir slide)))
+    (cond
+     ((not (file-directory-p (expand-file-name "tiles" dir)))
+      (user-error "%s has no tiles; the tile step found no tissue or failed" slide))
+     ((and (not histopipe--overwrite) (histopipe--has dir "features.parquet"))
+      (format "features exist for %s, skipping" slide))
+     (t (cons (format "Extracting features for %s" slide)
+              (list (histopipe--executable "python") "-c" histopipe--extract-script
+                    dir histopipe-model
+                    (histopipe--number histopipe-num-blocks)
+                    (if histopipe-avg-pool "1" "0")
+                    (histopipe--number histopipe-batch-size)
+                    (histopipe--number histopipe-workers)
+                    (if histopipe-use-cpu "1" "0")))))))
 
 (defun histopipe--command (step)
   "Return (DESCRIPTION . ARGV) for queue item STEP, a skip message or :done."
@@ -472,9 +720,6 @@ non-nil a failure does not stop the queue."
          (t
           (setq histopipe--queue nil)
           (histopipe--log "    %s failed (%s %s)." name (process-status process) code)
-          (when (and (equal name "cluster")
-                     (histopipe--output-has process start "has no attribute 'groupby'"))
-            (histopipe--log "    Your polars is too new for HistoEncoder: pip install \"polars<1\" in the venv."))
           (when (cl-some (lambda (s) (histopipe--output-has process start s))
                          '("401" "403" "Unauthorized" "Forbidden" "kaggle.json" "Authentication required"))
             (histopipe--log "    Kaggle refused the download.  Save your API token (Kaggle > Settings > API)
@@ -518,6 +763,54 @@ With two, also redo slides that are already tiled or extracted."
   (histopipe-run-steps histopipe-steps (> arg 4)))
 
 ;;;###autoload
+(defun histopipe--refresh-status ()
+  (when-let* ((buffer (get-buffer "*histopipe-status*")))
+    (with-current-buffer buffer (revert-buffer))))
+
+(defun histopipe--read-slide-file ()
+  "The slide on the current status line, or a slide file read from the minibuffer."
+  (or (and (derived-mode-p 'histopipe-status-mode) (tabulated-list-get-id))
+      (completing-read "Slide: " (mapcar #'file-name-base (histopipe--slide-files)) nil t)))
+
+;;;###autoload
+(defun histopipe-run-slide (slide &optional overwrite)
+  "Run the pipeline on SLIDE alone.
+Tiles it, extracts its features, gives its tiles the nearest of the
+saved shared clusters, clusters it on its own, and makes the views
+of both.  Other slides are not touched, unless there is no saved
+cluster model yet; see `histopipe--cluster-command'.  With prefix
+arg OVERWRITE, redo its tiles and features."
+  (interactive (list (histopipe--read-slide-file) current-prefix-arg))
+  (histopipe-run-steps
+   (list (list "tile" (lambda () (histopipe--slide-tile-command slide)))
+         (list "extract" (lambda () (histopipe--slide-extract-command slide)))
+         (list "cluster" (lambda () (histopipe--cluster-command nil (list slide))))
+         (list "own clusters" (lambda () (histopipe--slide-cluster-command slide))))
+   overwrite
+   (lambda ()
+     (histopipe--log "Finished %s." slide)
+     (histopipe--refresh-status))))
+
+;;;###autoload
+(defun histopipe-slide-cluster (slide &optional clusters)
+  "Cluster SLIDE on its own features and show the views of these clusters.
+They are kept apart from the shared clusters, in slide_clusters.parquet
+and slide_cluster_views.  With a prefix argument, ask for the number
+of CLUSTERS instead of `histopipe-slide-clusters'."
+  (interactive (list (histopipe--read-slide-file)
+                     (and current-prefix-arg
+                          (read-number "Clusters: " histopipe-slide-clusters))))
+  (let ((histopipe-slide-clusters (or clusters histopipe-slide-clusters))
+        (histopipe-views-after-cluster t)
+        (views (expand-file-name "slide_cluster_views" (histopipe--slide-dir slide))))
+    ;; The command list is built when the step starts, inside this let.
+    (histopipe-run-steps
+     (list (list "own clusters" (lambda () (histopipe--slide-cluster-command slide))))
+     nil (lambda ()
+           (histopipe--refresh-status)
+           (when (file-directory-p views) (dired-other-window views))))))
+
+;;;###autoload
 (defun histopipe-tile (&optional overwrite)
   "Cut slides into tiles.  With prefix arg OVERWRITE, redo every slide."
   (interactive "P")
@@ -531,7 +824,10 @@ With two, also redo slides that are already tiled or extracted."
 
 ;;;###autoload
 (defun histopipe-cluster (&optional clusters)
-  "Cluster the features of all slides.
+  "Fit the shared clusters to the features of all slides again.
+This renumbers the clusters of every slide, so cluster names and the
+views made before no longer match.  The pipeline only fits them the
+first time; later it gives new slides the nearest saved cluster.
 With a prefix argument, ask for the numbers of CLUSTERS."
   (interactive
    (list (and current-prefix-arg
@@ -541,7 +837,7 @@ With a prefix argument, ask for the numbers of CLUSTERS."
                                     "[ ,]+" t)))))
   (let ((histopipe-clusters (or clusters histopipe-clusters)))
     ;; The command list is built when the step starts, inside this let.
-    (histopipe-run-steps '(cluster))))
+    (histopipe-run-steps (list (list "cluster" (lambda () (histopipe--cluster-command t)))))))
 
 ;;;###autoload
 (defun histopipe-stop ()
@@ -777,11 +1073,13 @@ missing.  MASKS is as in `histopipe-download-slides'."
     (define-key map (kbd "d") #'histopipe-status-open)
     (define-key map (kbd "t") #'histopipe-status-thumbnail)
     (define-key map (kbd "v") #'histopipe-view-slide)
+    (define-key map (kbd "o") #'histopipe-slide-cluster)
     (define-key map (kbd "x") #'histopipe-slide-to-csv)
     (define-key map (kbd "n") #'histopipe-name-clusters)
     (define-key map (kbd "p") #'histopipe-pnd-predict-slide)
     (define-key map (kbd "P") #'histopipe-pnd-results)
-    (define-key map (kbd "r") #'histopipe-run)
+    (define-key map (kbd "r") #'histopipe-run-slide)
+    (define-key map (kbd "R") #'histopipe-run)
     (define-key map (kbd "k") #'histopipe-stop)
     (define-key map (kbd "l") #'histopipe-show-log)
     map)
@@ -799,9 +1097,9 @@ program such as \"QuPath\", given the slide file as its argument."
   :type 'boolean)
 
 (defconst histopipe--status-keys
-  '((("RET" . "open slide") ("d" . "folder") ("t" . "thumbnail") ("v" . "cluster views") ("n" . "name clusters")
+  '((("RET" . "open slide") ("d" . "folder") ("t" . "thumbnail") ("v" . "cluster views") ("o" . "own clusters") ("n" . "name clusters")
      ("x" . "CSV") ("p" . "PND grade") ("P" . "PND results"))
-    (("r" . "run pipeline") ("k" . "stop") ("l" . "log") ("g" . "refresh")
+    (("r" . "run on slide") ("R" . "run all") ("k" . "stop") ("l" . "log") ("g" . "refresh")
      ("S" . "sort by column") ("?" . "all keys")))
   "Lines of keys shown above the slide list.")
 
@@ -823,7 +1121,8 @@ program such as \"QuPath\", given the slide file as its argument."
 (define-derived-mode histopipe-status-mode tabulated-list-mode "Histopipe-Status"
   "Slides and how far the pipeline got with each.
 Tiles is the number of tiles, or - when the slide is not tiled yet.
-Features and Clusters say whether those steps are done.  PND is the
+Features and Clusters say whether those steps are done, Own whether
+the slide has its own clusters (`histopipe-slide-cluster').  PND is the
 ISUP grade predicted by `histopipe-pnd-predict-slide' and True the
 grade in train.csv.  Gleason is the score from gleason/gleason.py
 predict, read from tiles/gleason_slides.csv.  Commands act on the
@@ -831,7 +1130,7 @@ slide under the cursor:
 
 \\{histopipe-status-mode-map}"
   (setq tabulated-list-format [("Slide" 36 t) ("Tiles" 8 histopipe--sort-tiles :right-align t)
-                               ("Features" 9 t) ("Clusters" 9 t) ("PND" 4 t) ("True" 4 t)
+                               ("Features" 9 t) ("Clusters" 9 t) ("Own" 4 t) ("PND" 4 t) ("True" 4 t)
                                ("Gleason" 8 t)])
   (setq tabulated-list-sort-key '("Slide"))
   (add-hook 'tabulated-list-revert-hook #'histopipe--status-entries nil t)
@@ -870,6 +1169,7 @@ slide under the cursor:
                              (if (histopipe--tiled-p dir) (number-to-string tiles) "-")
                              (if (histopipe--has dir "features.parquet") "yes" "-")
                              (if (histopipe--has dir "clusters.parquet") "yes" "-")
+                             (if (histopipe--has dir "slide_clusters.parquet") "yes" "-")
                              (or (cdr (assoc "pnd_isup" (gethash name pnd))) "-")
                              (let ((true (cdr (assoc "isup_grade" (gethash name pnd)))))
                                (if (member true '(nil "")) "-" true))
@@ -944,14 +1244,16 @@ from PIL import Image, ImageDraw
 
 slide_dir, slide_file, column, per_cluster, tile_px, names_file = sys.argv[1:7]
 per_cluster, tile_px = int(per_cluster), int(tile_px)
+own = sys.argv[7:] == ['own']
 COLORS = ['#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231', '#911eb4', '#46f0f0',
           '#f032e6', '#bcf60c', '#fabebe', '#008080', '#e6beff', '#9a6324', '#fffac8',
           '#800000', '#aaffc3', '#808000', '#ffd8b1', '#000075', '#808080']
 
-df = pl.read_parquet(os.path.join(slide_dir, 'clusters.parquet'))
+clusters_file = 'slide_clusters.parquet' if own else 'clusters.parquet'
+df = pl.read_parquet(os.path.join(slide_dir, clusters_file))
 columns = [c for c in df.columns if c.startswith('n_clusters')]
 if column not in columns:
-    sys.exit(f'No column {column} in clusters.parquet; choose from {columns}')
+    sys.exit(f'No column {column} in {clusters_file}; choose from {columns}')
 ids = df[column].to_list()
 paths = df['path'].to_list()
 boxes = list(zip(*(df[c].to_list() for c in 'xywh')))
@@ -964,9 +1266,11 @@ if os.path.exists(names_file):
             if row['column'] == column and row['name'].strip():
                 names[int(row['cluster'])] = row['name'].strip()
 def label(k):
+    if own:
+        return f'own cluster {k}'
     return f'{k} {names[k]}' if k in names else f'cluster {k}'
 
-out_dir = os.path.join(slide_dir, 'cluster_views')
+out_dir = os.path.join(slide_dir, 'slide_cluster_views' if own else 'cluster_views')
 os.makedirs(out_dir, exist_ok=True)
 for f in os.listdir(out_dir):
     if f.startswith('cluster_') and f.endswith('.jpg'):
@@ -1041,7 +1345,9 @@ print(f'Wrote {out_dir}')
 "
   "Python that writes cluster_views for one slide.
 Arguments: SLIDE-FOLDER SLIDE-FILE COLUMN TILES-PER-CLUSTER TILE-PX
-NAMES-CSV.  Only uses polars calls that exist in old and new versions.")
+NAMES-CSV [own].  With own it shows slide_clusters.parquet in
+slide_cluster_views instead.  Only uses polars calls that exist in
+old and new versions.")
 
 (defun histopipe--names-file ()
   "CSV with the names given to clusters: column, cluster, name."
@@ -1051,29 +1357,32 @@ NAMES-CSV.  Only uses polars calls that exist in old and new versions.")
   "The slide image of SLIDE, or nil."
   (cl-find-if (lambda (f) (string= (file-name-base f) slide)) (histopipe--slide-files)))
 
-(defun histopipe--view-command (dir column)
-  "Command that writes DIR/cluster_views for clustering COLUMN."
+(defun histopipe--view-command (dir column &optional own)
+  "Command that writes DIR/cluster_views for clustering COLUMN.
+With OWN, DIR/slide_cluster_views for the slide's own clusters."
   (let* ((slide (file-name-nondirectory (directory-file-name dir)))
-         (file (histopipe--slide-file slide)))
-    (unless (file-exists-p (expand-file-name "clusters.parquet" dir))
-      (user-error "%s has no clusters.parquet yet; run the pipeline with `C-c h r' first" slide))
-    (cons (format "cluster_views for %s (%s)" slide column)
-          (if histopipe-view-script
+         (file (histopipe--slide-file slide))
+         (clusters (if own "slide_clusters.parquet" "clusters.parquet")))
+    (unless (file-exists-p (expand-file-name clusters dir))
+      (user-error "%s has no %s yet; run the pipeline with `C-c h r' first" slide clusters))
+    (cons (format "%s for %s (%s)" (if own "slide_cluster_views" "cluster_views") slide column)
+          (if (and histopipe-view-script (not own))
               (append (list (histopipe--executable "python")
                             (expand-file-name histopipe-view-script) dir)
                       (and file (list "--slide" file))
                       (list "--column" column))
-            (list (histopipe--executable "python") "-c" histopipe--views-script
-                  dir (or file "") column
-                  (number-to-string histopipe-view-tiles-per-cluster)
-                  (number-to-string histopipe-view-tile-px)
-                  (histopipe--names-file))))))
+            (append (list (histopipe--executable "python") "-c" histopipe--views-script
+                          dir (or file "") column
+                          (number-to-string histopipe-view-tiles-per-cluster)
+                          (number-to-string histopipe-view-tile-px)
+                          (if own "" (histopipe--names-file)))
+                    (and own '("own")))))))
 
-(defun histopipe--view-step (dir column)
+(defun histopipe--view-step (dir column &optional own)
   "Queue item that makes the cluster views of slide folder DIR.
-A failure does not stop the queue."
-  (list (format "views %s" (file-name-nondirectory (directory-file-name dir)))
-        (lambda () (histopipe--view-command dir column))
+With OWN, the views of its own clusters.  A failure does not stop the queue."
+  (list (format "%s %s" (if own "own views" "views") (file-name-nondirectory (directory-file-name dir)))
+        (lambda () (histopipe--view-command dir column own))
         t))
 
 (defun histopipe--read-column ()
@@ -1458,6 +1767,7 @@ ASK, the options are asked for first, as in `histopipe-pnd-predict-all'."
     (define-key map (kbd "t") #'histopipe-tile)
     (define-key map (kbd "e") #'histopipe-extract)
     (define-key map (kbd "c") #'histopipe-cluster)
+    (define-key map (kbd "o") #'histopipe-slide-cluster)
     (define-key map (kbd "k") #'histopipe-stop)
     (define-key map (kbd "s") #'histopipe-status)
     (define-key map (kbd "v") #'histopipe-view-slide)

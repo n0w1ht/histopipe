@@ -1,4 +1,10 @@
 #!/bin/bash
-if [ "$1" = -c ]; then PYTHONPATH="$(dirname "$0")/../lib" exec python3 "$@"; fi
+if [ "$1" = -c ]; then
+  case "$2" in
+    *cluster_model.npz*) exec python3 "$(dirname "$0")/../fake_cluster.py" shared "${@:3}";;
+    *fit_predict*) exec python3 "$(dirname "$0")/../fake_cluster.py" own "${@:3}";;
+  esac
+  PYTHONPATH="$(dirname "$0")/../lib" exec python3 "$@"
+fi
 case "$1" in *.py) exec python3 "$@";; esac
 exit ${POLARS_CODE:-0}
