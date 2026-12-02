@@ -288,7 +288,8 @@ def main(argv=None):
         sys.exit("no slides found")
     truth = {r["image_id"]: r for r in read_csv(args.train_csv)} if Path(args.train_csv).exists() else {}
     out = Path(args.out)
-    done = {r["image_id"]: r for r in read_csv(out)} if out.exists() and not args.redo else {}
+    # Keep the grades of every slide in --out; --redo only regrades the slides of this run.
+    done = {r["image_id"]: r for r in read_csv(out)} if out.exists() else {}
     folds_b1, folds_b0 = training_folds(args.pnd_dir) if args.holdout else ({}, {})
     tta = not (args.no_tta or args.fast)
 
@@ -301,7 +302,7 @@ def main(argv=None):
     rows = dict(done)
     for n, path in enumerate(slides, 1):
         image_id = path.name.split(".")[0]
-        if image_id in done:
+        if image_id in done and not args.redo:
             print(f"[{n}/{len(slides)}] {image_id} already done", flush=True)
             continue
         use_b1, use_b0 = (unseen(image_id, folds_b1, folds_b0) if args.holdout
